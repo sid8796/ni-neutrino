@@ -231,17 +231,23 @@ bouqueteditor.delete_question Delete channel from bouquet?
 bouqueteditor.discardingchanges Отмена изменений. /nподождите пожалуйста...
 bouqueteditor.hide Спрятать
 bouqueteditor.lock Блокировать
+bouqueteditor.lock_bouquet Заблокировать букет
+bouqueteditor.lock_channel Заблокировать канал
 bouqueteditor.move Переместить
 bouqueteditor.move_to Move to
 bouqueteditor.name Редактор пакетов
+bouqueteditor.network_busy Сейчас букеты изменяются по сети или перезагружаются. Повторите попытку чуть позже.
 bouqueteditor.newbouquetname Новое имя пакета
 bouqueteditor.rename Переименовать
 bouqueteditor.return готов
 bouqueteditor.savechanges? Сохранить изменения?
 bouqueteditor.savefailed The changes could not be saved.
 bouqueteditor.savingchanges Сохранение изменений. /nподождите пожалуйста...
+bouqueteditor.show Показать
 bouqueteditor.switch добавить/удалить
 bouqueteditor.switchmode ТВ/Радио
+bouqueteditor.unlock_bouquet Разблокировать букет
+bouqueteditor.unlock_channel Разблокировать канал
 bouquetlist.head Пакеты
 bouquetname.hdtv HD channels
 bouquetname.new New channels
@@ -840,7 +846,6 @@ flashupdate.proxyusername_hint2 пустое поле означает, что �
 flashupdate.read_directory_not_exist The backup directory %s \ndoes not exist!
 flashupdate.read_no_available_space The maximum available space in %s \nis %s KB, but there are %s KB required.\n \nThe operation is canceled, please choose another medium!
 flashupdate.read_volume_error The size of the volume %s \ncan not be determined!
-flashupdate.readflash Сохранить прошивку полностью
 flashupdate.readflashmtd Сохранить один из разделов
 flashupdate.ready готов
 flashupdate.reallyflashmtd Уверены что хотите записать?\n\nЕсли произойдет ошибка или прошивка не\nправильная тюнер не перегрузится.\n\nимя имиджа: %s\nЦель: %s
@@ -871,7 +876,6 @@ flashupdate.updatemode_internet интернет
 flashupdate.updatemode_manual вручную (ftp)
 flashupdate.url_file файл конфигурации
 flashupdate.versioncheck проверка версии
-flashupdate.writeflash Записать прошивку полностью
 flashupdate.writeflashmtd Записать один из разделов
 fontmenu.channellist Список каналов
 fontmenu.epg EPG
@@ -1303,42 +1307,35 @@ livestream.head Live streams
 livestream.read_data Loading stream ...
 livestream.resolution Resolution
 livestream.scriptpath Script path
-lua.boolparam_deprecated1 Caution!
-lua.boolparam_deprecated2 The use of number or string
-lua.boolparam_deprecated3 for a Boolean parameter is deprecated.\n                      Please use native bool values eg.
-lua.function_deprecated1 Caution!
-lua.function_deprecated2 Function
-lua.function_deprecated3 is deprecated,\n                      please use
-lua.parameter_deprecated2 Parameter
-lua.versionscheck1 Your Lua API version is too old
-lua.versionscheck2 This requires at least
 mainmenu.audioplayer Аудиоплеер
 mainmenu.avinputmode Вход HDMI (режим)
 mainmenu.avinputmode_pip Вход HDMI (PiP)
 mainmenu.channels Каналы
 mainmenu.clearsectionsd Очистить кэш EPG
-mainmenu.games Игры
 mainmenu.head Главное меню
-mainmenu.lua Плагины Lua
 mainmenu.media Мультимедиа
 mainmenu.mediaplayer Медиаплеер
 mainmenu.movieplayer Видеоплеер
 mainmenu.pausesectionsd Чтение EPG
 mainmenu.pictureviewer Просмотр фотографий
+mainmenu.plugins Плагины
+mainmenu.plugins_games Игры
+mainmenu.plugins_lua Плагины Lua
+mainmenu.plugins_python Плагины Python
+mainmenu.plugins_scriptapi Плагины Lua/Python
+mainmenu.plugins_shell Скрипты оболочки
+mainmenu.plugins_tools Инструменты
 mainmenu.poweroff_menu Выключение
-mainmenu.python Плагины Python
 mainmenu.radiomode Радио
 mainmenu.reboot Перезагрузка
 mainmenu.recording Запись
 mainmenu.recording_start Начать
 mainmenu.recording_stop Остановить
-mainmenu.scripts Скрипты
 mainmenu.service Установка (обслуживание)
 mainmenu.settings Настройки
 mainmenu.shutdown Выключение
 mainmenu.sleeptimer Таймер
 mainmenu.standby Режим ожидания
-mainmenu.tools Инструменты
 mainmenu.tvmode Телевидение
 mainmenu.tvradio_switch Переключение ТВ/Радио
 mainsettings.audio Аудио
@@ -1420,9 +1417,11 @@ menu.hint_cache_txt Start teletext caching after channel switch
 menu.hint_camd_control Softcams and emulators\nStart, stop, version info
 menu.hint_camd_reset Restart the active softcam and/or emulator
 menu.hint_cec_mode CEC mode
+menu.hint_cec_sleep Ресивер переходит в режим ожидания, когда телевизор переключается на другой вход или выключается
 menu.hint_cec_standby CEC standby
 menu.hint_cec_view_on CEC view ON
 menu.hint_cec_volume Pressing the volume buttons adjusts the volume on the connected audio device
+menu.hint_cec_wakeup Ресивер выходит из режима ожидания, когда телевизор переключается на его вход или нажата кнопка питания телевизора
 menu.hint_channellist_additional Show additional informations\nin main box
 menu.hint_channellist_enablesdt Enables dynamic channel updates during operation
 menu.hint_channellist_epg_align EPG event align
@@ -1495,8 +1494,8 @@ menu.hint_font_ttx Select font file to use for teletext
 menu.hint_fonts Configure GUI fonts and font sizes
 menu.hint_foot_back Change GUI footer background color
 menu.hint_foot_textcolor Change GUI window footer text color
-menu.hint_games Show list of installed games
 menu.hint_glcd_support Activate/deactivate GraphLCD
+menu.hint_hal_debug Включает или выключает отладочные сообщения этого компонента libstb-hal. Изменение вступит в силу после перезапуска Neutrino
 menu.hint_hdd Format and check data storage
 menu.hint_hdd_allow_set_recdir Allow to set new connected devices as a record medium
 menu.hint_hdd_apply Apply sleep/noise parameters
@@ -1644,7 +1643,6 @@ menu.hint_leds_standby LEDs state in soft-standby mode
 menu.hint_leds_tv Working LEDs state
 menu.hint_load Load GUI settings from file
 menu.hint_longkeypress_duration A key press will be considered as "long key press" if it's pressed longer than the specified time.
-menu.hint_lua Run Lua Plugins
 menu.hint_make_hdlist Auto-create HD and UHD channel lists based on\nchannel type and name
 menu.hint_make_newlist Create list of recently added channels
 menu.hint_make_removedlist Create list of recently removed channels
@@ -1667,6 +1665,7 @@ menu.hint_misc_energy Enable soft-standby, delayed shutdown\ninactivity timers
 menu.hint_misc_epg Save/load EPG options, EPG cache options\nEPG save directory
 menu.hint_misc_filebrowser Filesystem encoding, file rights\ndeny directory leave
 menu.hint_misc_general Standby-, teletext- and debuglevel-settings
+menu.hint_misc_hal_debug Отладочные сообщения отдельных компонентов libstb-hal. Изменения вступят в силу после перезапуска Neutrino
 menu.hint_misc_onlineservices Configure and control online services like Weather, TMDb, OMDb, SHOUTCast and YouTube
 menu.hint_misc_zapit Initial TV/Radio channels
 menu.hint_movie Play movies
@@ -1741,10 +1740,12 @@ menu.hint_osd_preset Choose between screen A and B for different screen setup
 menu.hint_osd_resolution Change OSD resolution
 menu.hint_osd_timing Show OSD element depending on time set or manually on or off.
 menu.hint_other_fonts Change other font sizes
+menu.hint_parentallock_bouquetmode Разблокировано: отметка блокирует канал или букет. Заблокировано: всё заблокировано, а отметка снимает блокировку. Смена режима меняет действие всех отметок на противоположное
 menu.hint_parentallock_changepin Change PIN code
 menu.hint_parentallock_lockage Select age allowed to watch
 menu.hint_parentallock_menu Lock menus with pin code
 menu.hint_parentallock_prompt Configure when system will ask you\nfor PIN code
+menu.hint_parentallock_zaptime В течение указанного числа минут после ввода PIN-кода заблокированный канал доступен без повторного запроса. Для заблокированного букета это относится ко всем его каналам
 menu.hint_personalize Enable, disable or Protect menu items\nConfigure color-buttons user menus
 menu.hint_pictureviewer_defdir Default picture viewer directory
 menu.hint_pictureviewer_scaling Picture scaling algorithm
@@ -1754,11 +1755,18 @@ menu.hint_picview View pictures
 menu.hint_plugin_type_games Show games in usermenu at selection 'Plugin types'
 menu.hint_plugin_type_lua Show plugins in usermenu at selection 'Plugin types'
 menu.hint_plugin_type_python Показывать плагины Python в пользовательском меню в разделе «Типы плагинов»
-menu.hint_plugin_type_scripts Show scripts in usermenu at selection 'Plugin types'
+menu.hint_plugin_type_shell Показывать скрипты оболочки в пользовательском меню при выборе «Типы плагинов»
 menu.hint_plugin_type_tools Show tools in usermenu at selection 'Plugin types'
+menu.hint_plugins Запуск плагинов
 menu.hint_plugins_control Plugin settings and management of installed plugins
+menu.hint_plugins_games Показать список установленных игр
 menu.hint_plugins_hdd_dir Select directory to load\nplugins from
 menu.hint_plugins_hide Hide or show integrated plugins or plugins in user menus
+menu.hint_plugins_lua Запуск плагинов Lua
+menu.hint_plugins_python Запуск плагинов Python
+menu.hint_plugins_scriptapi Запуск плагинов Lua и Python
+menu.hint_plugins_shell Запуск скриптов оболочки
+menu.hint_plugins_tools Запуск инструментов
 menu.hint_power_leds Configure power-button LEDs behavior
 menu.hint_poweroff_menu Opens a submenu with power options: shutdown, standby, reboot, sleeptimer, energy settings and plugins.
 menu.hint_pref_lang Select preferred audio and EPG language\nselect 'none' to disable
@@ -1775,7 +1783,6 @@ menu.hint_progressbar_timescale_invert Select your preferred color gradient
 menu.hint_progressbar_timescale_red Choose the red portion of colored progressbars
 menu.hint_progressbar_timescale_yellow Choose the yellow portion of colored progressbars
 menu.hint_protection Protect content by PIN code\nDefault PIN 0000
-menu.hint_python Запуск плагинов Python
 menu.hint_quadpip Activate QuadPiP
 menu.hint_radiomode Switch box to radio mode
 menu.hint_reboot Перезагрузка устройства\nБез подтверждения
@@ -1911,7 +1918,6 @@ menu.hint_screenshot_res Screenshot size: current channel's video size\nor OSD s
 menu.hint_screenshot_scale For video+OSD screenshots, scale to video size
 menu.hint_screenshot_setup Configure screenshots options
 menu.hint_screenshot_video Include live video in screenshot
-menu.hint_scripts Run scripts
 menu.hint_selected_back Change selected item background color
 menu.hint_selected_text Change selected item text color
 menu.hint_service Настройка тюнера, сканирование каналов, \nредактор списков каналов, обновление ПО
@@ -1950,7 +1956,6 @@ menu.hint_timers Add/Remove/Edit scheduled\nrecording, reminders etc.
 menu.hint_timezone Select your timezone
 menu.hint_tmdb_api_key Type your TMDb API key. An empty input disables TMDb support
 menu.hint_tmdb_enabled Enable or disable TMDb support (themoviedb.org)
-menu.hint_tools Run tools
 menu.hint_tvmode Switch box to TV mode
 menu.hint_tvradio_switch Переключение между режимами «ТВ» и «Радио»
 menu.hint_uni_setup Configuration of unicable frequency, user band and pin
@@ -2000,6 +2005,7 @@ menu.hint_webradio_setup WebRadio channels configured here will be available in 
 menu.hint_webradio_xml_auto Auto-load all existing WebRadio files from %s/ and %s/
 menu.hint_webtv_setup WebTV channels configured here will be available in the standard channel lists.
 menu.hint_webtv_xml_auto Auto-load all existing WebTV files from %s/ and %s/
+menu.hint_webtv_xml_mediathek Загрузить прямые трансляции Mediathek в список WebTV без запуска плагина
 menu.hint_window_size Channellist, EPG-infos and some other windows are scaled by this factor
 menu.hint_xmltv_setup Configure XMLTV files with EPG data to describe TV listings
 menu.hint_youtube_api_key Type your YouTube API key. An empty input disables YouTube support
@@ -2015,6 +2021,7 @@ messagebox.discard Отменить изменения?
 messagebox.error Ошибка
 messagebox.exit Выход
 messagebox.feature_not_supported Эта функция не поддерживается в данной прошивке.
+messagebox.from Сообщение от %s
 messagebox.info Информация
 messagebox.need_reboot Для применения изменений требуется перезагрузка.\nПерезагрузить сейчас?
 messagebox.no Нет
@@ -2062,6 +2069,16 @@ miscsettings.epg_scan_live Live
 miscsettings.epg_scan_sel Selected
 miscsettings.epg_scan_standby Standby
 miscsettings.general Основное
+miscsettings.hal_debug Отладочные сообщения libstb-hal
+miscsettings.hal_debug_audio Аудио
+miscsettings.hal_debug_ca Условный доступ (CA)
+miscsettings.hal_debug_demux Демультиплексор
+miscsettings.hal_debug_init Инициализация (init)
+miscsettings.hal_debug_play Воспроизведение (play)
+miscsettings.hal_debug_player Проигрыватель (libeplayer3)
+miscsettings.hal_debug_power Управление питанием (power)
+miscsettings.hal_debug_record Запись (record)
+miscsettings.hal_debug_video Видео
 miscsettings.head Прочие настройки
 miscsettings.infobar Infobar
 miscsettings.infobar_analogclock Analog clock
@@ -2514,6 +2531,8 @@ opkg.install.local.package Install local package
 opkg.messagebox.please.wait Please wait...!
 opkg.messagebox.reinstall Re-install %s?
 opkg.messagebox.remove Remove %s?
+opkg.messagebox.remove.recommended %s только рекомендован пакетами: %s\nНи один установленный пакет не требует его наличия. Удалить?
+opkg.messagebox.remove.required Невозможно удалить %s: он необходим пакетам: %s
 opkg.messagebox.size.error Not enough free memory available for this package!
 opkg.messagebox.updates.available Package update(s) available!
 opkg.separator.packages.available Available packages
@@ -2540,13 +2559,16 @@ options.stop остановить
 options.unlimited без ограничений
 osd.preset_screen_a Screen 1
 osd.preset_screen_b Screen 2
+parentallock.bedit_pin_hint После ввода откроется редактор букетов
 parentallock.bouquetmode Bouquets are default
+parentallock.bouquetmode_confirm Смена режима меняет действие всех блокировок: заблокированные каналы и букеты станут доступны, а доступные будут заблокированы.\nИзменить режим по умолчанию?
 parentallock.changepin Изменить PIN-код
 parentallock.changepin_hint1 Введите новый PIN-код.
 parentallock.changetolocked на пакет
 parentallock.defaultlocked locked
 parentallock.defaultunlocked unlocked
 parentallock.head Введите PIN-код
+parentallock.listedit_pin_hint После ввода можно будет редактировать список каналов
 parentallock.lockage Передачи
 parentallock.lockage12 до 12 лет
 parentallock.lockage16 до 16 лет
@@ -2554,6 +2576,8 @@ parentallock.lockage18 до 18 лет
 parentallock.lockedchannel Установлена защита на просмотр...
 parentallock.lockedprogram Установлена зашита на просмотр (с %d лет по)
 parentallock.menu Menu Security
+parentallock.menu_pin_hint После ввода откроется меню родительского контроля
+parentallock.moviebrowser_pin_hint После ввода откроются настройки родительского контроля видеотеки
 parentallock.never не использовать
 parentallock.onsignal на все
 parentallock.parentallock Возрастная защита
@@ -2650,7 +2674,7 @@ plugintype.disabled Disabled
 plugintype.game Game
 plugintype.lua Lua plugin
 plugintype.python Плагин Python
-plugintype.script Script
+plugintype.shell Скрипт оболочки
 plugintype.tool Tool
 poweroff.rec_protected Recordings protected
 quadpip QuadPiP
@@ -2872,6 +2896,15 @@ screenshot.res Resolution
 screenshot.scale Scale
 screenshot.tv TV resolution
 screenshot.video Video in the background
+scriptapi.boolparam_deprecated1 Внимание!
+scriptapi.boolparam_deprecated2 Использование числа или строки
+scriptapi.boolparam_deprecated3 в качестве логического параметра устарело.\n                      Используйте логические значения, например
+scriptapi.function_deprecated1 Внимание!
+scriptapi.function_deprecated2 Функция
+scriptapi.function_deprecated3 устарела,\n                      используйте
+scriptapi.parameter_deprecated2 Параметр
+scriptapi.versionscheck1 Версия API скрипта слишком старая
+scriptapi.versionscheck2 Требуется как минимум
 servicemenu.getplugins Перечитать плагины
 servicemenu.getplugins_hint Загрузка плагинов,\nподождите...
 servicemenu.head Сервисы
@@ -3071,6 +3104,7 @@ unit.decimal .
 unit.long.years years
 unit.short.hour h
 unit.short.megabyte MB
+unit.short.megahertz МГц
 unit.short.millisecond ms
 unit.short.minute min
 unit.short.percent %
@@ -3134,12 +3168,14 @@ videomenu.hdmi_cec_mode Receiver to use
 videomenu.hdmi_cec_mode_off no
 videomenu.hdmi_cec_mode_recorder as Sat/Cable PVR
 videomenu.hdmi_cec_mode_tuner as Sat/Cable STB
+videomenu.hdmi_cec_sleep Режим ожидания при смене входа ТВ
 videomenu.hdmi_cec_standby Enable CEC standby
 videomenu.hdmi_cec_view_on Enable CEC View on
 videomenu.hdmi_cec_vol_audiosystem Audiosystem
 videomenu.hdmi_cec_vol_off off
 videomenu.hdmi_cec_vol_tv TV
 videomenu.hdmi_cec_volume CEC volume control
+videomenu.hdmi_cec_wakeup Пробуждение при выборе входа ТВ
 videomenu.hdmi_colorimetry Color profile
 videomenu.hdmi_colorimetry_auto auto
 videomenu.hdmi_colorimetry_bt2020cl BT 2020 CL
@@ -3219,6 +3255,7 @@ webtv.head WebTV
 webtv.stream_restart_attempts Stream restarts after connection reset
 webtv.xml WebTV files
 webtv.xml.auto Auto-load WebTV files
+webtv.xml.mediathek Прямые трансляции Mediathek
 window_size Window size in %
 window_size_height Window height in %
 window_size_width Window width in %
