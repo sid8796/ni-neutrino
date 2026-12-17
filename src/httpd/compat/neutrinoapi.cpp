@@ -36,9 +36,9 @@
 #include <gui/movieplayer.h>
 #include <daemonc/remotecontrol.h>
 #include <zapit/frontend_c.h>
-#include <hardware/video.h>
-#include <hardware/audio.h>
-#include <hardware/dmx.h>
+#include <video_hal.h>
+#include <audio_hal.h>
+#include <dmx_hal.h>
 #include <zapit/satconfig.h>
 #include <zapit/client/zapitclient.h>
 #include <zapit/zapit.h>
@@ -74,9 +74,8 @@ typedef httpd::compat::CNeutrinoAPI CNeutrinoAPI;
 static const char * iso639filename = ISO_639_TAB;
 
 // neutrinoapi.h declares both of these inside httpd::compat, so the
-// definitions have to sit in that namespace too: left at file scope, as the
-// unnamespaced original had them, either symbol collides with the same name
-// the old nhttpd copy still defines at file scope in the same program.
+// definitions have to sit in that namespace too, not at file scope as the
+// unnamespaced original had them.
 namespace httpd
 {
 namespace compat
@@ -219,7 +218,9 @@ void CNeutrinoAPI::ZapTo(const char * const target)
 void CNeutrinoAPI::ZapToChannelId(t_channel_id channel_id)
 {
 	OpenThreads::ScopedPointerLock<OpenThreads::Mutex> lock(pmutex);
-	if (channel_id == Zapit->getCurrentServiceID())
+	// the live channel is zapped to again while a stream holds its frontend
+	// on another transponder
+	if (channel_id == Zapit->getCurrentServiceID() && !CZapit::getInstance()->LiveDisplaced())
 	{
 		//printf("Kanal ist aktuell\n");
 		return;

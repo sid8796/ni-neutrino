@@ -144,7 +144,16 @@ int CSettingsManager::saveConfig()
 	std::string fname = "neutrino_" + getBackupSuffix() + ".conf";
 	CKeyboardInput * sms = new CKeyboardInput(LOCALE_EXTRA_SAVECONFIG, &fname, 45);
 	sms->exec(NULL, "");
+	const bool saved = sms->wasSaved();
 	delete sms;
+	if (!saved)
+		return res;
+
+	fname = typedFileName(fname);
+	if (fname.empty()) {
+		dprintf(DEBUG_NORMAL, "[CSettingsManager]\t[%s - %d] no file name left to save the settings under\n", __func__, __LINE__);
+		return res;
+	}
 
 	std::string sname = dir + "/" + fname;
 	dprintf(DEBUG_NORMAL, "[CSettingsManager]\t[%s - %d] save neutrino settings to %s\n", __func__, __LINE__, sname.c_str());

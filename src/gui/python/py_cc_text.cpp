@@ -38,6 +38,7 @@ typedef struct
 {
 	PyObject_HEAD
 	CPyCCText *d;
+	PyObject *parent;	/* the window, held while this lives */
 } PyCCTextObject;
 
 static PyTypeObject *cctext_type = NULL;
@@ -70,7 +71,8 @@ PyObject *CPythonInstCCText::CCTextNew(PyTypeObject *type, PyObject *args, PyObj
 		return NULL;
 	}
 
-	CComponentsForm *pw = pyLookupParentForm(kwds, "parent");
+	PyObject *parent_window = NULL;
+	CComponentsForm *pw = pyLookupParentForm(kwds, "parent", &parent_window);
 
 	long x = OFFSET_INNER_MID, y = OFFSET_INNER_SMALL, dx = -1, dy = -1;
 	std::string text = "";
@@ -123,10 +125,12 @@ PyObject *CPythonInstCCText::CCTextNew(PyTypeObject *type, PyObject *args, PyObj
 	if (self == NULL)
 	{
 		PyErr_Clear();
+		Py_XDECREF(parent_window);
 		return NULL;
 	}
 
 	self->d = new CPyCCText(pars);
+	self->parent = parent_window;
 	return (PyObject *)self;
 }
 
@@ -145,6 +149,7 @@ void CPythonInstCCText::CCTextDelete(PyObject *self)
 	PyCCTextObject *o = (PyCCTextObject *)self;
 	delete o->d;
 	o->d = NULL;
+	Py_CLEAR(o->parent);
 	Py_TYPE(self)->tp_free(self);
 }
 
@@ -172,13 +177,7 @@ PyObject *CPythonInstCCText::CCTextHide(PyObject *self, PyObject * /*args*/, PyO
 	if (pyLookupBool(kwds, "no_restore", tmp1) || pyLookupString(kwds, "no_restore", tmp2))
 		pyObsoleteHideParameter();
 
-	if (D->parent)
-	{
-		D->ct->setText("", D->mode, g_Font[D->font_text]);
-		D->ct->paint();
-	}
-	else
-		D->ct->hide();
+	D->hide();
 
 	Py_RETURN_NONE;
 }
@@ -211,7 +210,7 @@ PyObject *CPythonInstCCText::CCTextSetText(PyObject *self, PyObject * /*args*/, 
 	pyLookupInt(kwds, "mode", mode);
 	pyLookupInt(kwds, "font_text", font_text);
 
-	D->ct->setText(text, (int)mode, g_Font[font_text]);
+	D->setText(text, (int)mode, (int)font_text);
 	Py_RETURN_NONE;
 }
 
@@ -325,18 +324,7 @@ PyObject *CPythonInstCCText::CCTextSetDimensionsAll(PyObject *self, PyObject *ar
 	if (!PyArg_ParseTupleAndKeywords(args, kwds, "iiii", (char **)kwlist, &x, &y, &dw, &dh))
 		return NULL;
 
-	if (x > -1 && y > -1 && dw > 1 && dh > 1)
-	{
-		if (dh > (int)CFrameBuffer::getInstance()->getScreenHeight())
-			dh = (int)CFrameBuffer::getInstance()->getScreenHeight();
-		if (dw > (int)CFrameBuffer::getInstance()->getScreenWidth())
-			dw = (int)CFrameBuffer::getInstance()->getScreenWidth();
-		if (x > dw)
-			x = 0;
-		if (y > dh)
-			y = 0;
-		D->ct->setDimensionsAll(x, y, dw, dh);
-	}
+	D->setDimensionsAll(x, y, dw, dh);
 
 	Py_RETURN_NONE;
 }

@@ -130,6 +130,20 @@ ScreenshotSource &screenshotSource()
 
 void setScreenshotSource(ScreenshotSource *s) { g_screenshot_source = s; }
 
+static HbbtvMedia *g_hbbtv_media = 0;
+
+HbbtvMedia &hbbtvMedia()
+{
+	if (!g_hbbtv_media)
+	{
+		std::fputs("coreapi: no HbbtvMedia installed\n", stderr);
+		std::abort();
+	}
+	return *g_hbbtv_media;
+}
+
+void setHbbtvMedia(HbbtvMedia *m) { g_hbbtv_media = m; }
+
 static LogoSource *g_logo_source = 0;
 
 LogoSource &logoSource()
@@ -157,6 +171,7 @@ PluginSource &pluginSource()
 }
 
 void setPluginSource(PluginSource *s) { g_plugin_source = s; }
+bool pluginSourceInstalled() { return g_plugin_source != 0; }
 
 static RecordingSource *g_recording_source = 0;
 
@@ -288,6 +303,7 @@ unsigned eventNumber(BoxEvent e)
 		case BoxEvent::Restart:        return NeutrinoMessages::RESTART;
 		case BoxEvent::Hint:           return NeutrinoMessages::EVT_POPUP;
 		case BoxEvent::Message:        return NeutrinoMessages::EVT_EXTMSG;
+		case BoxEvent::ApiMessage:     return NeutrinoMessages::EVT_API_MESSAGE;
 		case BoxEvent::SetVolume:      return NeutrinoMessages::EVT_SET_VOLUME;
 		case BoxEvent::SetMute:        return NeutrinoMessages::EVT_SET_MUTE;
 		case BoxEvent::LockRemote:     return NeutrinoMessages::LOCK_RC;

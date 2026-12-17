@@ -50,6 +50,12 @@ extern int fh_svg_load (const char *, unsigned char **, int *, int *);
 extern int svg_load_resize(const char *name, unsigned char **buffer, int* ox, int* oy, int dx, int dy);
 extern int fh_svg_id (const char *);
 #endif
+#ifdef FBV_SUPPORT_WEBP
+extern int fh_webp_getsize (const char *, int *, int *, int, int);
+extern int fh_webp_load (const char *, unsigned char **, int *, int *);
+extern int webp_load_ext (const char * name, unsigned char ** buffer, int * xp, int * yp, int * bpp);
+extern int fh_webp_id (const char *);
+#endif
 double CPictureViewer::m_aspect_ratio_correction;
 
 void CPictureViewer::add_format (int (*picsize) (const char *, int *, int *, int, int), int (*picread) (const char *, unsigned char **, int *, int *), int (*id) (const char *))
@@ -86,6 +92,9 @@ void CPictureViewer::getSupportedImageFormats(std::vector<std::string>& exts)
 #ifdef FBV_SUPPORT_SVG
 	exts.push_back(".svg");
 #endif
+#ifdef FBV_SUPPORT_WEBP
+	exts.push_back(".webp");
+#endif
 }
 
 void CPictureViewer::init_handlers (void)
@@ -108,6 +117,9 @@ void CPictureViewer::init_handlers (void)
 #ifdef FBV_SUPPORT_SVG
   add_format (fh_svg_getsize, fh_svg_load, fh_svg_id);
 #endif
+#ifdef FBV_SUPPORT_WEBP
+  add_format (fh_webp_getsize, fh_webp_load, fh_webp_id);
+#endif
 }
 
 CPictureViewer::CFormathandler * CPictureViewer::fh_getsize (const char *name, int *x, int *y, int width_wanted, int height_wanted)
@@ -123,7 +135,11 @@ CPictureViewer::CFormathandler * CPictureViewer::fh_getsize (const char *name, i
 std::string CPictureViewer::DownloadImage(std::string url)
 {
 	if (strstr(url.c_str(), "://")) {
-		std::string tmpname = "/tmp/pictureviewer" + url.substr(url.find_last_of("."));
+		// a last path part without a dot gives a name without an ending
+		std::string tmpname = "/tmp/pictureviewer";
+		const std::string ext = getUrlExt(url);
+		if (!ext.empty())
+			tmpname += "." + ext;
 		FILE *tmpFile = fopen(tmpname.c_str(), "wb");
 		if (tmpFile) {
 			CURL *ch = curl_easy_init();
@@ -543,9 +559,33 @@ void CPictureViewer::getSize(const char* name, int* width, int *height)
 	}
 }
 
+/* A WebP logo the viewer refuses to draw (an animation) is passed over when the
+   caller asked for its size to draw it, so that it does not hide a logo further
+   down the search that can be drawn. */
+static bool passOverLogo(const std::string &type, int width)
+{
+	return type == ".webp" && width == 0;
+}
+
 bool CPictureViewer::GetLogoName(const uint64_t &ChannelID, const std::string &ChannelName, std::string &name, int *width, int *height, int enable_special_logo, bool enable_event_logo)
 {
-	std::string fileType[] = { ".svg", ".png", ".jpg", ".gif" };
+	/* searched in this order; WebP only where this viewer decodes it */
+	std::string fileType[] = { ".svg", ".png", ".jpg", ".gif"
+#ifdef FBV_SUPPORT_WEBP
+		, ".webp"
+#endif
+	};
+	size_t types = sizeof(fileType) / sizeof(fileType[0]);
+#ifdef FBV_SUPPORT_WEBP
+	/* WebP, the last entry, is left out for LCD4Linux, which shows the file it is
+	   given itself and whose image widget does not read WebP, and for the channel
+	   list reading ("alternate_logos", src/zapit/bouquets.cpp), which keeps a
+	   channel's alternate logo only where it finds no local one: the search below
+	   takes an alternate logo before it gets to WebP, so a local WebP must not
+	   make that reading drop it. */
+	if (enable_special_logo == LCD4LINUX || name == "alternate_logos")
+		types--;
+#endif
 	std::vector<std::string> v_path;
 	std::vector<std::string> v_file;
 	bool got_logo = false;
@@ -604,7 +644,7 @@ bool CPictureViewer::GetLogoName(const uint64_t &ChannelID, const std::string &C
 		EventName = GetSpecialName(EventName);
 		//printf("GetLogoName(): EventName \"%s\"\n", EventName.c_str());
 
-		for (size_t i = 0; i < (sizeof(fileType) / sizeof(fileType[0])); i++)
+		for (size_t i = 0; i < types; i++)
 		{
 			for (size_t j = 0; j < v_path.size(); j++)
 			{
@@ -615,7 +655,11 @@ bool CPictureViewer::GetLogoName(const uint64_t &ChannelID, const std::string &C
 					if (access(EventLogo.c_str(), R_OK) == 0)
 					{
 						if (width && height)
+						{
 							getSize(EventLogo.c_str(), width, height);
+							if (passOverLogo(fileType[i], *width))
+								continue;
+						}
 						name = EventLogo;
 						got_logo = true;
 						return true;
@@ -691,7 +735,7 @@ bool CPictureViewer::GetLogoName(const uint64_t &ChannelID, const std::string &C
 	if (strcmp(e2filename2, "") != 0)
 		v_file.push_back(std::string(e2filename2));
 
-	for (size_t i = 0; i < (sizeof(fileType) / sizeof(fileType[0])); i++)
+	for (size_t i = 0; i < types; i++)
 	{
 		v_path.clear();
 
@@ -732,7 +776,11 @@ bool CPictureViewer::GetLogoName(const uint64_t &ChannelID, const std::string &C
 			if (access(v_path[j].c_str(), R_OK) != -1)
 			{
 				if (width && height)
+				{
 					getSize(v_path[j].c_str(), width, height);
+					if (passOverLogo(fileType[i], *width))
+						continue;
+				}
 				name = v_path[j];
 				got_logo = true;
 				return true;
@@ -898,6 +946,18 @@ fb_pixel_t * CPictureViewer::int_getImage(const std::string & name, int *width, 
 			dprintf(DEBUG_NORMAL,  "[CPictureViewer] [%s - %d] mode %s: Error: malloc\n", __func__, __LINE__, mode_str.c_str());
 			return NULL;
 		}
+		/* set when the WebP decoder took the file, whatever its name */
+		bool webp = false;
+#ifdef FBV_SUPPORT_WEBP
+		/* known by its content, whatever the name: RGBA where it has alpha;
+		   the handler fh_getsize() chose for the size decides, ahead of the
+		   PNG check by name, which would decode into the same buffer */
+		if (fh->get_pic == fh_webp_load) {
+			webp = true;
+			load_ret = webp_load_ext(name.c_str(), &buffer, &x, &y, &bpp);
+		}
+		else
+#endif
 #ifdef FBV_SUPPORT_PNG
 		if ((name.find(".png") == (name.length() - 4)) && (fh_png_id(name.c_str())))
 			load_ret = png_load_ext(name.c_str(), &buffer, &x, &y, &bpp);
@@ -905,7 +965,7 @@ fb_pixel_t * CPictureViewer::int_getImage(const std::string & name, int *width, 
 #endif
 			load_ret = fh->get_pic(name.c_str (), &buffer, &x, &y);
 #ifdef FBV_SUPPORT_SVG
-		if (name.find(".svg") == (name.length() - 4))
+		if (!webp && name.find(".svg") == (name.length() - 4))
 			bpp = 4;
 #endif
 		dprintf(DEBUG_INFO,  "[CPictureViewer] [%s - %d] load_result: %d \n", __func__, __LINE__, load_ret);
@@ -926,7 +986,7 @@ fb_pixel_t * CPictureViewer::int_getImage(const std::string & name, int *width, 
 				dprintf(DEBUG_INFO,  "[CPictureViewer] [%s - %d] resize  %s to %d x %d \n", __func__, __LINE__, name.c_str(), *width, *height);
 				if (bpp == 4)
 #ifdef FBV_SUPPORT_SVG
-					if (name.find(".svg") == (name.length() - 4))
+					if (!webp && name.find(".svg") == (name.length() - 4))
 					{
 						svg_load_resize(name.c_str(), &buffer, &x, &y, *width, *height);
 						if (x != *width || y != *height)

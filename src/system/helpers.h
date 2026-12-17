@@ -131,16 +131,34 @@ std::string getPathName(std::string &path);
 std::string getBaseName(std::string &path);
 std::string getFileName(std::string &file);
 std::string getFileExt(std::string &file);
+std::string getUrlExt(const std::string &url);
 std::string getBackupSuffix();
 std::string getNowTimeStr(const char *format);
 std::string trim(std::string &str, const std::string &trimChars = " \n\r\t");
 std::string ltrim(std::string &str, const std::string &trimChars = " \n\r\t");
 std::string rtrim(std::string &str, const std::string &trimChars = " \n\r\t");
+/* v handed to the shell as one word, whatever it holds: in single quotes, a
+   quote in it closed, escaped and opened again. */
+std::string shellWord(const std::string &v);
+/* What is left of a name typed for a file in a known folder: '/' and bytes
+   below 0x20 dropped, spaces at both ends trimmed, then a typed suffix at the
+   end dropped once if suffix is not empty. Empty when nothing is left or
+   nothing but dots. */
+std::string typedFileName(const std::string &typed, const std::string &suffix = std::string());
+/* A picture's name names a file directly in /tmp: no slash, which would
+   lead out of it, and no ASCII control character (a byte below 0x20, a
+   NUL among them, or 0x7f), which would cut the name short or break the
+   lines the capture writes it into. */
+bool screenshotNameOk(const std::string &name);
+/* The plugin a file in a plugin folder describes, by the file's name: the
+   name without its ".cfg" ending. Empty when the name does not end in
+   ".cfg", like a copy such as "x.cfg.bak" or "x.cfg~", or when nothing
+   stands before the ending. */
+std::string pluginCfgName(const std::string &file);
 std::string cutString(const std::string str, int msgFont, const int width);
 std::string strftime(const char *format, const struct tm *tm);
 std::string strftime(const char *format, time_t when, bool gm = false);
 time_t toEpoch(std::string &date);
-const char *cstr_replace(const char *search, const char *replace, const char *text);
 std::string &str_replace(const std::string &search, const std::string &replace, std::string &text, size_t start_pos = 0);
 std::string &htmlEntityDecode(std::string &text);
 const char *neutrinoMode_to_string(int mode);
@@ -251,7 +269,42 @@ std::string encodeUrl(std::string txt);
 std::string decodeUrl(std::string url);
 
 bool getUrl(std::string &url, std::string &answer, const std::string userAgent = AGENT, unsigned int timeout = 60);
+/* Fetches url into file. The download is written into a file of its own
+   beside file and renamed into place once complete: until then file holds
+   what it held, a download that fails leaves it so, and a file that is a
+   symbolic link is replaced by the download, not written through. */
 bool downloadUrl(std::string url, std::string file, const std::string userAgent = AGENT, unsigned int timeout = 60);
+
+/* Fetches an address a channel list names, a logo or a guide source, into
+   file, written as downloadUrl writes it. The box fetches these by itself,
+   so the list decides where it connects: such a fetch takes http and https
+   only, connects to no address of this machine (checked for every address
+   curl connects to, so a name that resolves to this machine counts as well)
+   and to no proxy, not even one the environment names. If curl does not
+   take the check of each connection, or the empty proxy for a reason other
+   than being built without proxies, nothing is fetched. refused, where
+   given, comes back true only when the fetch failed and these rules stopped
+   it; each such failure logs a line that ends in
+   "[downloadListedUrl] refused (protocol|address): <address>", with a
+   control character of the address written as \xNN and a long address cut
+   off with "...". */
+bool downloadListedUrl(const std::string &url, const std::string &file, const std::string &userAgent,
+		       unsigned int timeout, bool *refused = NULL);
+
+/* Whether addr, a numeric address as text, is this machine for a listed
+   fetch: 127.0.0.0/8, 0.0.0.0/8, ::/96 (unspecified, loopback and the IPv4
+   compatible form), any of these in the IPv4 mapped form, and every address
+   in own. An IPv6 zone is ignored. An empty text, one with a null byte and
+   one that is no address count as this machine. */
+bool listedFetchIsThisMachine(const std::string &addr, const std::vector<std::string> &own);
+
+/* For the unit tests: the addresses in addrs take the place of everything
+   that counts as this machine (an empty list counts none), NULL restores the
+   rule. The rule about the form of an address and the one about proxies
+   stay. Set while no listed fetch runs. */
+void setListedFetchRefusedForTest(const std::vector<std::string> *addrs);
+// For the unit tests: the connections listed fetches have refused so far.
+unsigned listedFetchRefusalsForTest();
 
 bool isDigitWord(std::string str);
 

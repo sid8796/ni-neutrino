@@ -231,17 +231,23 @@ bouqueteditor.delete_question Soll der Kanal aus diesem Bouquet gelöscht werden
 bouqueteditor.discardingchanges Änderungen werden verworfen. Bitte warten ...
 bouqueteditor.hide Verstecken
 bouqueteditor.lock Sperren
+bouqueteditor.lock_bouquet Bouquet sperren
+bouqueteditor.lock_channel Sender sperren
 bouqueteditor.move Bewegen
 bouqueteditor.move_to Bewegen zu
 bouqueteditor.name Bouquet-Verwaltung
+bouqueteditor.network_busy Die Bouquets werden gerade über das Netzwerk geändert oder neu geladen. Bitte gleich noch einmal versuchen.
 bouqueteditor.newbouquetname Neuer Name
 bouqueteditor.rename Umbenennen
 bouqueteditor.return Fertig
 bouqueteditor.savechanges? Sollen die Änderungen gespeichert werden?
 bouqueteditor.savefailed Die Änderungen konnten nicht gespeichert werden.
 bouqueteditor.savingchanges Änderungen werden gespeichert. Bitte warten ...
+bouqueteditor.show Anzeigen
 bouqueteditor.switch Kanal aufnehmen/entfernen
 bouqueteditor.switchmode TV/Radio
+bouqueteditor.unlock_bouquet Bouquet entsperren
+bouqueteditor.unlock_channel Sender entsperren
 bouquetlist.head Bouquets
 bouquetname.hdtv HD-Kanäle
 bouquetname.new Neue Kanäle
@@ -338,28 +344,28 @@ channellist.show_infobox Sendungsfenster anzeigen
 channellist.show_res_icon Auflösung signalisieren
 channellist.since seit
 channellist.start Start
-ci.check_live_slot CI-Slot auf Live-TV Nutzung prüfen
-ci.clock CI Takt (Mhz)
+ci.check_live_slot CI-Slot auf Live-TV-Nutzung prüfen
+ci.clock CI-Takt
 ci.clock_extra_high extra hoch
 ci.clock_high hoch
 ci.clock_normal normal
 ci.delay DVB-CI-Verzögerung
-ci.empty Kein CAM im Slot
-ci.ignore_msg CA Meldungen ignorieren
+ci.empty Kein CI-Modul im Slot
+ci.ignore_msg CA-Meldungen ignorieren
 ci.init_failed CAM-Init fehlgeschlagen
 ci.init_ok CAM-Init beendet
 ci.inserted CAM im Slot
-ci.mode CI Kanäle während einer Aufnahme
-ci.mode_0 alle Kanäle
-ci.mode_1 gleicher Transponder
-ci.mode_2 keine CI Kanäle
+ci.mode Weiterer CI-Kanal
+ci.mode_0 erlaubt
+ci.mode_1 nur gleicher Transponder
+ci.mode_2 nicht erlaubt
 ci.op Operator-Profile
-ci.rec_zapto Umschalten bei Aufnahmen mit CAM
+ci.rec_zapto Umschalten bei Aufnahmen mit CI-Modul
 ci.removed CAM entfernt -> Slot
 ci.reset Reset
 ci.reset_standby Reset nach Standby
 ci.rpr Relevant PIDs Routing
-ci.save_pincode Jugendschutz-PIN speichern
+ci.save_pincode PIN des Moduls speichern
 ci.settings Zugangskontrolle
 ci.timeout CAM antwortet nicht
 ci.try_decode Versuche CI-Kanal zu entschlüsseln
@@ -840,7 +846,6 @@ flashupdate.proxyusername_hint2 Ein leerer Eintrag bedeutet keine Authentifizier
 flashupdate.read_directory_not_exist Das Backupverzeichnis %s \nexistiert nicht!
 flashupdate.read_no_available_space Der maximal verfügbare Platz in %s \nbeträgt %s KB, es werden aber %s KB benötigt.\n \nDer Vorgang wird abgebrochen, wählen sie bitte einen anderen Datenträger!
 flashupdate.read_volume_error Die Größe des Datenträgers %s \nkann nicht ermittelt werden!
-flashupdate.readflash ganzes Flashimage auslesen
 flashupdate.readflashmtd einzelne Partition auslesen
 flashupdate.ready fertig
 flashupdate.reallyflashmtd Wollen Sie den Flashvorgang wirklich durchführen?\n\nFalls ein Fehler auftritt oder das Image nicht\nfunktionfähig ist, wird Ihre Box nicht mehr booten.\n\nImagename: %s\nZiel: %s
@@ -871,7 +876,6 @@ flashupdate.updatemode_internet Internet
 flashupdate.updatemode_manual von lokalem Update-Verzeichnis
 flashupdate.url_file Internet Konfigurations-Datei
 flashupdate.versioncheck Versionsüberprüfung
-flashupdate.writeflash ganzes Flashimage einspielen
 flashupdate.writeflashmtd einzelne Partition einspielen
 fontmenu.channellist Kanalliste
 fontmenu.epg EPG (Programmführer)
@@ -1303,42 +1307,35 @@ livestream.head Livestreams
 livestream.read_data Stream wird geladen ...
 livestream.resolution Auflösung
 livestream.scriptpath Script Verzeichnis
-lua.boolparam_deprecated1 Achtung!
-lua.boolparam_deprecated2 Die Verwendung von Zahl oder String
-lua.boolparam_deprecated3 für einen Boolean Parameter ist veraltet.\n                      Bitte nutzen Sie native Bool Werte zB:
-lua.function_deprecated1 Achtung!
-lua.function_deprecated2 Die Funktion
-lua.function_deprecated3 ist veraltet,\n                      bitte nutzen Sie
-lua.parameter_deprecated2 Der Parameter
-lua.versionscheck1 Ihre Lua API Version ist zu alt
-lua.versionscheck2 Erforderlich ist mindestens
 mainmenu.audioplayer Audioplayer
 mainmenu.avinputmode HDMI-Eingang (Modus)
 mainmenu.avinputmode_pip HDMI-Eingang (PiP)
 mainmenu.channels Kanalliste
 mainmenu.clearsectionsd Lösche EPG Cache
-mainmenu.games Spiele
 mainmenu.head Hauptmenü
-mainmenu.lua Plugins
 mainmenu.media Multimedia
 mainmenu.mediaplayer Mediaplayer
 mainmenu.movieplayer Movieplayer
 mainmenu.pausesectionsd EPG auslesen
 mainmenu.pictureviewer Bildbetrachter
+mainmenu.plugins Plugins
+mainmenu.plugins_games Spiele
+mainmenu.plugins_lua Plugins (Lua)
+mainmenu.plugins_python Plugins (Python)
+mainmenu.plugins_scriptapi Plugins (Lua/Python)
+mainmenu.plugins_shell Shell-Skripte
+mainmenu.plugins_tools Werkzeuge
 mainmenu.poweroff_menu Ausschalten
-mainmenu.python Python-Plugins
 mainmenu.radiomode Radio-Modus
 mainmenu.reboot Neustart
 mainmenu.recording Aufnehmen
 mainmenu.recording_start Start
 mainmenu.recording_stop Stopp
-mainmenu.scripts Skripte
 mainmenu.service Service
 mainmenu.settings Einstellungen
 mainmenu.shutdown Herunterfahren
 mainmenu.sleeptimer SleepTimer
 mainmenu.standby Standby
-mainmenu.tools Werkzeuge
 mainmenu.tvmode TV-Modus
 mainmenu.tvradio_switch TV-Radio Umschaltung
 mainsettings.audio Audio
@@ -1420,9 +1417,11 @@ menu.hint_cache_txt Startet das Zwischenspeichern des Videotextes nach einem Kan
 menu.hint_camd_control Softcams und Emulatoren\nStart, Stopp, Versionsinfo
 menu.hint_camd_reset Aktive Softcam und/oder Emulator neu starten
 menu.hint_cec_mode CEC-Modus
+menu.hint_cec_sleep Die Box geht in Standby, wenn der Fernseher auf einen anderen Eingang umschaltet oder sich ausschaltet
 menu.hint_cec_standby CEC-Standby
 menu.hint_cec_view_on CEC view ON
 menu.hint_cec_volume Beim Betätigen der Lautstärketasten wird die Lautstärke am angeschlossenen Audiogerät reguliert
+menu.hint_cec_wakeup Die Box wacht auf, wenn der Fernseher auf ihren Eingang umschaltet oder seine Power-Taste gedrückt wird
 menu.hint_channellist_additional Definiert, ob zusätzliche Informationen im Hauptfenster angezeigt werden sollen
 menu.hint_channellist_enablesdt Ermöglicht die dynamische Senderaktualisierung im laufenden Betrieb
 menu.hint_channellist_epg_align Legen Sie fest, wie der Text für das EPG in der Liste rechts vom Programmnamen ausgerichtet wird
@@ -1441,7 +1440,7 @@ menu.hint_channellist_show_res_icon Zeigt oder versteckt das Icon zur Signalisie
 menu.hint_channellogos_setup Wählen Sie die globalen Optionen für die Senderlogos aus
 menu.hint_channels Kanalliste öffnen
 menu.hint_ci Conditional-Access-Menü zum Einrichten Ihres CI-Moduls oder der eingebetteten Conax-Karte
-menu.hint_ci_mode Zu diesen Kanälen kann bei einer laufenden CI-Aufnahme gewechselt werden.
+menu.hint_ci_mode Ein CI-Modul entschlüsselt oft nur einen Kanal. Gilt für Kanäle mit 'Erlaube CI': Umschalten während einer CI-Aufnahme, Stream neben dem gezeigten CI-Kanal
 menu.hint_clock_background Lassen Sie die Uhr mit Hintergrund anzeigen
 menu.hint_clock_mode Schalten Sie die Uhr ein oder aus
 menu.hint_clock_seconds Legen Sie fest, ob die Sekunden angezeigt werden sollen
@@ -1465,7 +1464,7 @@ menu.hint_epg_cache Maximum in Tagen zukünftiger EPG-Daten
 menu.hint_epg_dir Speicherverzeichnis auf einem externen Datenträger zum Zwischenspeichern von EPG-Daten
 menu.hint_epg_extendedcache Maximum in Stunden, die die EPG-Daten bzw. die Event-Beschreibungen zwischengespeichert werden
 menu.hint_epg_fonts Ändern Sie die Schriftgrößen der EPG-Details
-menu.hint_epg_max_events Maxiale Anzahl der Events im Zwischenspeicher
+menu.hint_epg_max_events Maximale Anzahl der Events im Zwischenspeicher
 menu.hint_epg_old_events Veraltete EPG-Daten werden nach dieser Zeit (in Stunden) verworfen
 menu.hint_epg_read Liest nach einem Neustart die EPG-Daten von einem externen Datenträger und XMLTV ein
 menu.hint_epg_read_frequently Liest die EPG-Daten in regelmäßigen Abständen von einem externen Datenträger und XMLTV ein
@@ -1495,8 +1494,8 @@ menu.hint_font_ttx Wählen Sie die Schriftart für den Videotext
 menu.hint_fonts Konfigurieren Sie die Schriftart und die Schriftgrößen für die Menüs
 menu.hint_foot_back Ändern Sie die Fußleisten-Hintergrundfarbe
 menu.hint_foot_textcolor Ändern Sie die Fußleisten-Textfarbe
-menu.hint_games Zeige Liste der installierten Spiele
 menu.hint_glcd_support GraphLCD aktivieren/deaktivieren
+menu.hint_hal_debug Schaltet die Debug-Ausgabe dieser Komponente von libstb-hal ein oder aus. Wirkt erst nach einem Neustart von Neutrino
 menu.hint_hdd Formatierung und Prüfung der Datenträger
 menu.hint_hdd_allow_set_recdir Erlaubt das sofortige Einstellen des neuen Datenträgers als Aufnahmemedium
 menu.hint_hdd_apply Die veränderten Einstellungen zum Sleep- und Akustik-Modus werden übernommen
@@ -1644,8 +1643,6 @@ menu.hint_leds_standby Definiert den Status der Power-LEDs im Standby
 menu.hint_leds_tv Definiert den Status der Power-LEDs im TV-Modus
 menu.hint_load Laden der Einstellungen aus einer Datei
 menu.hint_longkeypress_duration Tasten, die länger als die angegebene Zeit betätigt werden, werden als "langer Tastendruck" behandelt.
-menu.hint_lua Plugins ausführen
-menu.hint_python Python-Plugins ausführen
 menu.hint_make_hdlist Bei aktiver Option werden Bouquets namens 'HD' und 'UHD' erzeugt, in denen alle HD- bzw. UHD-Sender zusammengefasst sind
 menu.hint_make_newlist Nach einer Kanalsuche wird ein Bouquet namens 'neue Kanäle' erzeugt
 menu.hint_make_removedlist Nach einer Kanalsuche wird ein Bouquet namens 'gelöschte Kanäle' erzeugt
@@ -1668,6 +1665,7 @@ menu.hint_misc_energy Energieverbrauchs- und Standby-Optionen, verzögertes Auss
 menu.hint_misc_epg Diverse EPG-Einstellungen und Speicherverzeichnis für EPG-Daten
 menu.hint_misc_filebrowser Dateisystem, Dateirechte anzeigen im Dateibrowser, Startverzeichnisoptionen
 menu.hint_misc_general Standby-, Videotext- und Debuglevel-Einstellungen
+menu.hint_misc_hal_debug Debug-Ausgabe von libstb-hal für einzelne Komponenten. Wirkt erst nach einem Neustart von Neutrino
 menu.hint_misc_onlineservices Konfigurieren und steuern von Online-Diensten wie Wetter, TMDb, OMDb, SHOUTCast und YouTube
 menu.hint_misc_zapit Verwaltung der Start-Kanäle für den TV/Radio-Modus
 menu.hint_movie Wiedergabe von Filmen
@@ -1742,10 +1740,12 @@ menu.hint_osd_preset Wählen Sie zwischen Bildschirm 1 und 2 für unterschiedlic
 menu.hint_osd_resolution Wählen Sie eine OSD-Auflösung
 menu.hint_osd_timing OSD-Element nach Zeitvorgabe oder manuell ein- oder ausblenden.
 menu.hint_other_fonts Ändern Sie andere Schriftgrößen
-menu.hint_parentallock_changepin Geben Sie den 4-stelligen PIN-Code ein, der dann ggf. abgefragt wird
-menu.hint_parentallock_lockage Legen Sie fest, bei welcher Altersklasse die Abfrage der PIN erfolgt
+menu.hint_parentallock_bouquetmode Nicht gesperrt: Eine Sperre an Sender oder Bouquet sperrt. Gesperrt: Alles ist gesperrt, eine Sperre gibt frei. Umstellen kehrt alle Sperren um
+menu.hint_parentallock_changepin Die Jugendschutz-PIN der Box, 4 Ziffern. Die PIN eines CI-Moduls oder Anbieters ist eine eigene
+menu.hint_parentallock_lockage Alter, ab dem eine Sendung nach der PIN fragt. Gilt bei 'Bei gesendeter Vorsperre' und für Web-Sender mit einem Alter im Namen, etwa '18+'
 menu.hint_parentallock_menu Menüs mit PIN Code sichern
-menu.hint_parentallock_prompt Legen Sie fest, wann die Eingabe einer PIN erfolgen soll
+menu.hint_parentallock_prompt Nie: keine Abfrage. Vorgesperrt: PIN beim Umschalten auf gesperrte Sender, in jeder Liste. Gesendete Vorsperre: Die Altersfreigabe der Sendung entscheidet, ohne sie die Sperre
+menu.hint_parentallock_zaptime So viele Minuten bleibt ein gesperrter Sender nach der PIN ohne neue Abfrage offen, in einem gesperrten Bouquet alle seine Sender
 menu.hint_personalize Personalisieren Sie ihre Menüs und konfigurieren Sie ihre Benutzermenüs
 menu.hint_pictureviewer_defdir Wählen Sie das Startverzeichnis für den Bildbetrachter
 menu.hint_pictureviewer_scaling Stellen Sie die Bildauflösung ein
@@ -1755,11 +1755,18 @@ menu.hint_picview Bilder anzeigen
 menu.hint_plugin_type_games Legt fest, ob Spiele im Benutzermenü unter der Rubrik 'Plugin-Typen' gezeigt werden sollen
 menu.hint_plugin_type_lua Legt fest, ob Plugins im Benutzermenü unter der Rubrik 'Plugin-Typen' gezeigt werden sollen
 menu.hint_plugin_type_python Legt fest, ob Python-Plugins im Benutzermenü unter der Rubrik 'Plugin-Typen' gezeigt werden sollen
-menu.hint_plugin_type_scripts Legt fest, ob Skripte im Benutzermenü unter der Rubrik 'Plugin-Typen' gezeigt werden sollen
+menu.hint_plugin_type_shell Legt fest, ob Shell-Skripte im Benutzermenü unter der Rubrik 'Plugin-Typen' gezeigt werden sollen
 menu.hint_plugin_type_tools Legt fest, ob Werkzeuge im Benutzermenü unter der Rubrik 'Plugin-Typen' gezeigt werden sollen
+menu.hint_plugins Plugins ausführen
 menu.hint_plugins_control Plugin-Einstellungen und Verwaltung von installierten Plugins
+menu.hint_plugins_games Zeige Liste der installierten Spiele
 menu.hint_plugins_hdd_dir Auswahl des Verzeichnisses zum Laden der Plugins von einem externen Datenträger
 menu.hint_plugins_hide Integrierte Plugins oder Plugins in den Benutzermenüs verstecken oder anzeigen
+menu.hint_plugins_lua Lua-Plugins ausführen
+menu.hint_plugins_python Python-Plugins ausführen
+menu.hint_plugins_scriptapi Lua- und Python-Plugins ausführen
+menu.hint_plugins_shell Shell-Skripte ausführen
+menu.hint_plugins_tools Werkzeuge ausführen
 menu.hint_power_leds Konfiguriert das Verhalten der LEDs an der Power-Taste
 menu.hint_poweroff_menu Öffnet ein Untermenü mit Energie-Optionen: Herunterfahren, Standby, Neustart, SleepTimer, Energieverbrauch und Plugins.
 menu.hint_pref_lang Wählen Sie ihre bevorzugte Tonspur und EPG-Sprache,\ndie Einstellung 'none' deaktiviert diese Option
@@ -1911,7 +1918,6 @@ menu.hint_screenshot_res Screenshot Größe: aktuelle TV-Auflösung oder OSD-Auf
 menu.hint_screenshot_scale Skalierung auf TV-Auflösung, wenn OSD aktiviert ist
 menu.hint_screenshot_setup Konfigurieren Sie die Optionen zum Erstellen von Screenshots
 menu.hint_screenshot_video Diese Funktion übernimmt das TV-Bild als Hintergrund in den Screenshot
-menu.hint_scripts Shell-Skripte ausführen
 menu.hint_selected_back Ändern Sie die Hintergrundfarbe für ausgewählte Fensterinhalte
 menu.hint_selected_text Ändern Sie die Textfarbe für ausgewählte Fensterinhalte
 menu.hint_service Sendersuchlauf, Bouquet-Verwaltung, Software-Aktualisierung usw.
@@ -1950,7 +1956,6 @@ menu.hint_timers Hinzufügen, entfernen und bearbeiten geplanter Aufnahmen oder 
 menu.hint_timezone Wählen Sie ihre Zeitzone aus
 menu.hint_tmdb_api_key Geben Sie den TMDb API Schlüssel ein. Eine leere Eingabe schaltet die TMDb-Unterstützung aus
 menu.hint_tmdb_enabled Schaltet die TMDb-Unterstützung (themoviedb.org) ein bzw. aus
-menu.hint_tools Werkzeuge ausführen
 menu.hint_tvmode Schaltet zum TV-Modus
 menu.hint_tvradio_switch Schaltet zwischen TV- und Radio-Modus um
 menu.hint_uni_setup Konfiguration Unikabel Frequenz, Userband und Pin
@@ -2000,6 +2005,7 @@ menu.hint_webradio_setup Hier konfigurierte WebRadio-Kanäle finden Sie in der K
 menu.hint_webradio_xml_auto Lädt automatisch alle WebRadio-Dateien aus %s/ und %s/
 menu.hint_webtv_setup Hier konfigurierte WebTV-Kanäle finden Sie in der Kanalverwaltung.
 menu.hint_webtv_xml_auto Lädt automatisch alle WebTV-Dateien aus %s/ und %s/
+menu.hint_webtv_xml_mediathek Lädt die Livestreams der Mediathek als WebTV-Liste, ohne das Plugin zu starten
 menu.hint_window_size Kanalliste, EPG-Infos und einige andere Fenster werden mit diesem Faktor skaliert
 menu.hint_xmltv_setup Hier konfigurieren Sie XMLTV-Dateien, die EPG-Daten enthalten
 menu.hint_youtube_api_key Geben Sie den YouTube API Schlüssel ein. Eine leere Eingabe schaltet die YouTube-Unterstützung aus
@@ -2015,6 +2021,7 @@ messagebox.discard Wollen Sie die Änderungen verwerfen?
 messagebox.error Fehler
 messagebox.exit Beenden
 messagebox.feature_not_supported Funktion wird nicht unterstützt. Bitte wenden Sie sich an Ihren Firmware-Anbieter!
+messagebox.from Nachricht von %s
 messagebox.info Information
 messagebox.need_reboot Die Box muss neu gestartet werden, um die Änderungen wirksam zu machen.\nSoll jetzt neu gestartet werden?
 messagebox.no Nein
@@ -2042,7 +2049,7 @@ miscsettings.epg_extendedcache_hint2 Sendungsbeschreibung (Angabe in Stunden)
 miscsettings.epg_head EPG
 miscsettings.epg_max_events Max. Events
 miscsettings.epg_max_events_hint1 Wieviele Events sollen max. gespeichert werden?
-miscsettings.epg_max_events_hint2 Standard 6000, 0 (ohne Limit)
+miscsettings.epg_max_events_hint2 Standard 30000, 0 (ohne Limit)
 miscsettings.epg_old_events EPG verwerfen nach (Std.)
 miscsettings.epg_old_events_hint1 Wie lange abgelaufene EPG-Daten aufheben?
 miscsettings.epg_old_events_hint2 Angabe in Stunden
@@ -2062,6 +2069,16 @@ miscsettings.epg_scan_live Bei eingeschalteter Box
 miscsettings.epg_scan_sel Markierte Bouquets
 miscsettings.epg_scan_standby Im Standby-Modus
 miscsettings.general Allgemein
+miscsettings.hal_debug libstb-hal Debug-Ausgabe
+miscsettings.hal_debug_audio Audio
+miscsettings.hal_debug_ca CA
+miscsettings.hal_debug_demux Demux
+miscsettings.hal_debug_init Initialisierung (init)
+miscsettings.hal_debug_play Wiedergabe (play)
+miscsettings.hal_debug_player Player (libeplayer3)
+miscsettings.hal_debug_power Energieverwaltung (power)
+miscsettings.hal_debug_record Aufnahme (record)
+miscsettings.hal_debug_video Video
 miscsettings.head Erweitert
 miscsettings.infobar Infobar
 miscsettings.infobar_analogclock Analoguhr
@@ -2514,6 +2531,8 @@ opkg.install.local.package Installiere lokales Paket
 opkg.messagebox.please.wait Bitte warten...!
 opkg.messagebox.reinstall %s erneut installieren?
 opkg.messagebox.remove %s entfernen?
+opkg.messagebox.remove.recommended %s wird nur empfohlen von: %s\nKein installiertes Paket benötigt es. Entfernen?
+opkg.messagebox.remove.required %s lässt sich nicht entfernen, es wird benötigt von: %s
 opkg.messagebox.size.error Nicht genügend freier Speicher für Paketinstallation verfügbar!
 opkg.messagebox.updates.available Paket-Aktualisierung(en) verfügbar!
 opkg.separator.packages.available verfügbare Pakete
@@ -2540,13 +2559,16 @@ options.stop stoppen
 options.unlimited unbegrenzt
 osd.preset_screen_a Bildschirm 1
 osd.preset_screen_b Bildschirm 2
+parentallock.bedit_pin_hint Danach öffnet sich die Bouquet-Verwaltung
 parentallock.bouquetmode Bouquets sind standardmässig
+parentallock.bouquetmode_confirm Das Umstellen kehrt die Wirkung aller Sperren um: Gesperrte Sender und Bouquets werden frei, freie gesperrt.\nVorgabe wirklich umstellen?
 parentallock.changepin PIN-Code festlegen
 parentallock.changepin_hint1 Geben Sie hier Ihren neuen PIN-Code ein!
-parentallock.changetolocked Bei vorgesperrten Bouquets
+parentallock.changetolocked Bei vorgesperrten Sendern und Bouquets
 parentallock.defaultlocked gesperrt
 parentallock.defaultunlocked nicht gesperrt
-parentallock.head Jugendschutz PIN
+parentallock.head Jugendschutz-PIN der Box
+parentallock.listedit_pin_hint Danach lässt sich die Kanalliste bearbeiten
 parentallock.lockage Sendungen
 parentallock.lockage12 ab 12 Jahren sperren
 parentallock.lockage16 ab 16 Jahren sperren
@@ -2554,6 +2576,8 @@ parentallock.lockage18 ab 18 Jahren sperren
 parentallock.lockedchannel Vorgesperrter Sender
 parentallock.lockedprogram Gesperrtes Programm (FSK ab %d)
 parentallock.menu Sicherheits Menü
+parentallock.menu_pin_hint Danach öffnet sich das Jugendschutz-Menü
+parentallock.moviebrowser_pin_hint Danach öffnet sich der Jugendschutz des Filmbrowsers
 parentallock.never Nie
 parentallock.onsignal Bei gesendeter Vorsperre
 parentallock.parentallock Jugendschutz
@@ -2584,7 +2608,7 @@ personalize.notprotected nein
 personalize.notvisible nicht sichtbar
 personalize.pin PIN
 personalize.pin_in_use PIN-Zugang für Personalisierung
-personalize.pincode Personalisierungs PIN
+personalize.pincode Personalisierungs-PIN
 personalize.pinhint Personalisierungs PIN Code eingeben
 personalize.pinprotect ja
 personalize.pinstatus mit PIN
@@ -2650,7 +2674,7 @@ plugintype.disabled Deaktiviert
 plugintype.game Spiel
 plugintype.lua Lua-Plugin
 plugintype.python Python-Plugin
-plugintype.script Skript
+plugintype.shell Shell-Skript
 plugintype.tool Werkzeug
 poweroff.rec_protected Aufnahmen geschützt
 quadpip QuadPiP
@@ -2872,6 +2896,15 @@ screenshot.res Auflösung
 screenshot.scale Skalierung
 screenshot.tv TV-Auflösung
 screenshot.video Video im Hintergrund
+scriptapi.boolparam_deprecated1 Achtung!
+scriptapi.boolparam_deprecated2 Die Verwendung von Zahl oder String
+scriptapi.boolparam_deprecated3 für einen Boolean Parameter ist veraltet.\n                      Bitte nutzen Sie native Bool Werte zB:
+scriptapi.function_deprecated1 Achtung!
+scriptapi.function_deprecated2 Die Funktion
+scriptapi.function_deprecated3 ist veraltet,\n                      bitte nutzen Sie
+scriptapi.parameter_deprecated2 Der Parameter
+scriptapi.versionscheck1 Die API-Version des Scripts ist zu alt
+scriptapi.versionscheck2 Erforderlich ist mindestens
 servicemenu.getplugins Plugins neu laden
 servicemenu.getplugins_hint Plugins werden neu geladen,\nbitte warten ...
 servicemenu.head Service
@@ -3071,6 +3104,7 @@ unit.decimal ,
 unit.long.years Jahre
 unit.short.hour h
 unit.short.megabyte MB
+unit.short.megahertz MHz
 unit.short.millisecond ms
 unit.short.minute min
 unit.short.percent %
@@ -3134,12 +3168,14 @@ videomenu.hdmi_cec_mode Receiver verwenden
 videomenu.hdmi_cec_mode_off nein
 videomenu.hdmi_cec_mode_recorder als Sat/Kabel PVR
 videomenu.hdmi_cec_mode_tuner als Sat/Kabel STB
+videomenu.hdmi_cec_sleep Standby bei Eingangswechsel am TV
 videomenu.hdmi_cec_standby Aktiviere CEC Standby
 videomenu.hdmi_cec_view_on Aktiviere CEC View on
 videomenu.hdmi_cec_vol_audiosystem Audiosystem
 videomenu.hdmi_cec_vol_off aus
 videomenu.hdmi_cec_vol_tv TV
 videomenu.hdmi_cec_volume CEC Lautstärke Regelung
+videomenu.hdmi_cec_wakeup Aufwachen bei Eingangswahl am TV
 videomenu.hdmi_colorimetry Farbprofil
 videomenu.hdmi_colorimetry_auto auto
 videomenu.hdmi_colorimetry_bt2020cl BT 2020 cl
@@ -3219,6 +3255,7 @@ webtv.head WebTV
 webtv.stream_restart_attempts Stream-Neustarts nach Verbindungsabbruch
 webtv.xml WebTV-Dateien
 webtv.xml.auto WebTV-Dateien automatisch laden
+webtv.xml.mediathek Mediathek-Livestreams
 window_size Fenstergröße in %
 window_size_height Fensterhöhe in %
 window_size_width Fensterbreite in %

@@ -16,6 +16,7 @@
  */
 
 #include "py_neutrino.h"
+#include "py_video.h"
 
 #include <config.h>
 #include <cstdio>
@@ -151,15 +152,21 @@ void CPythonInstNeutrino::WindowDelete(PyObject *self)
 		/* Where the Lua binding also rezaps the channel on a blank video, the
 		 * video binding does it; that one is not here yet, so whether a movie
 		 * was taken up again is not asked here. */
-		ScriptNeutrino::WindowDrop(W->fbwin, W->rcinput, W->screenmap, W->fontmap);
+		/* while a play of a script runs, as where a thread drops a window
+		 * during the play's info function, the box is not restored under
+		 * it: the end of the script does that, or the end of the play
+		 * where no script runs by then */
+		ScriptNeutrino::WindowDrop(W->fbwin, W->rcinput, W->screenmap, W->fontmap,
+				!CPythonInstVideo::playerInUse());
 		delete W;
 	}
 	o->d = NULL;
 	Py_TYPE(self)->tp_free(self);
 }
 
-/* w.GetInput(timeout=0): the key and its data, as the Lua binding answers
- * them, with RC["timeout"] -1 and RC["nokey"] -2. */
+/* w.GetInput(timeout=0): the key and its data. Both are the unsigned
+ * numbers Neutrino hands on, so a key equals its RC constant, and a wait
+ * that ran out equals RC["timeout"]. */
 PyObject *CPythonInstNeutrino::GetInput(PyObject *self, PyObject *args, PyObject *kwds)
 {
 	CPyWindowData *W = windowOf(self);
@@ -179,9 +186,25 @@ PyObject *CPythonInstNeutrino::GetInput(PyObject *self, PyObject *args, PyObject
 	}
 	pyLookupInt(kwds, "timeout", timeout);
 
-	ScriptNeutrino::GetInput(W->rcinput, (int)timeout, msg, data);
+	msg = CRCInput::RC_timeout;
+	data = 0;
+	{
+		/* One thread at a time reads the remote. A wait of 0 only looks
+		 * for a key, so it does not wait for the remote either. */
+		CPyRemote remote(timeout != 0);
+		if (remote.held())
+		{
+			/* the other threads of the script run on while this one waits */
+			Py_BEGIN_ALLOW_THREADS
+			ScriptNeutrino::WaitInput(W->rcinput, (int)timeout, msg, data);
+			Py_END_ALLOW_THREADS
+			/* what the box does with a bigger message may draw, as the
+			 * other threads may, so it is done with the interpreter held */
+			ScriptNeutrino::PassInput(msg, data);
+		}
+	}
 
-	return Py_BuildValue("(iI)", (int)msg, (unsigned int)data);
+	return Py_BuildValue("(kk)", (unsigned long)msg, (unsigned long)data);
 }
 
 /* w.Blit(): the Lua binding answers nothing here, and neither does this. */
@@ -277,15 +300,16 @@ PyObject *CPythonInstNeutrino::RenderString(PyObject *self, PyObject *args, PyOb
 	Py_ssize_t step = 0;
 	bool isDynFont = false;
 
-	if (numargs < 4)
-	{
-		PyErr_SetString(PyExc_TypeError, "RenderString() takes a font, a text, an x and a y");
-		return NULL;
-	}
-	if (PyBool_Check(PyTuple_GET_ITEM(args, 0)))
+	if (numargs > 0 && PyBool_Check(PyTuple_GET_ITEM(args, 0)))
 	{
 		isDynFont = (PyTuple_GET_ITEM(args, 0) == Py_True);
 		step = 1;
+	}
+	/* True or False in front of the font is one argument more */
+	if (numargs < 4 + step)
+	{
+		PyErr_SetString(PyExc_TypeError, "RenderString() takes a font, a text, an x and a y");
+		return NULL;
 	}
 
 	bool found = true;
@@ -347,15 +371,16 @@ PyObject *CPythonInstNeutrino::GetRenderWidth(PyObject *self, PyObject *args, Py
 	Py_ssize_t step = 0;
 	bool isDynFont = false;
 
-	if (numargs < 2)
-	{
-		PyErr_SetString(PyExc_TypeError, "getRenderWidth() takes a font and a text");
-		return NULL;
-	}
-	if (PyBool_Check(PyTuple_GET_ITEM(args, 0)))
+	if (numargs > 0 && PyBool_Check(PyTuple_GET_ITEM(args, 0)))
 	{
 		isDynFont = (PyTuple_GET_ITEM(args, 0) == Py_True);
 		step = 1;
+	}
+	/* True or False in front of the font is one argument more */
+	if (numargs < 2 + step)
+	{
+		PyErr_SetString(PyExc_TypeError, "getRenderWidth() takes a font and a text");
+		return NULL;
 	}
 
 	bool found = true;
@@ -532,9 +557,7 @@ PyObject *CPythonInstNeutrino::SaveScreen(PyObject *self, PyObject *args, PyObje
 	if (!PyArg_ParseTupleAndKeywords(args, kwds, "iiii", (char **)kwlist, &x, &y, &w, &h))
 		return NULL;
 
-	fb_pixel_t *buf = W->fbwin->saveScreen((int)x, (int)y, (int)w, (int)h);
-	long id = (long)W->screenmap.size() + 1;
-	W->screenmap.insert(pyscreenmap_pair_t(id, buf));
+	long id = ScriptNeutrino::ScreenSave(W->fbwin, W->screenmap, (int)x, (int)y, (int)w, (int)h);
 
 	return PyLong_FromLong(id);
 }

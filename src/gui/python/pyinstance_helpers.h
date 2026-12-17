@@ -26,7 +26,10 @@
 #define _PYINSTANCEHELPERS_H
 
 /* Python.h has to be read before the standard headers: it sets the feature
- * macros those are then read under. */
+ * macros those are then read under. PY_SSIZE_T_CLEAN makes the length of a
+ * '#' format a Py_ssize_t; Python 3.10 to 3.12 raise SystemError for such a
+ * format without it. */
+#define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
 #include <string>
@@ -67,7 +70,9 @@
  * with "not there". */
 /* A binding object that stands for an OSD container hands its form on
  * through this attribute, so that another binding can take the object as
- * its parent, the way a Lua binding hands on its userdata. */
+ * its parent, the way a Lua binding hands on its userdata. The capsule
+ * holds that object as its context for as long as the capsule lives, so
+ * the form cannot go while someone keeps the capsule. */
 #define PY_FORM_ATTRIBUTE "_cc_form"
 #define PY_FORM_CAPSULE   "neutrino.cc_form"
 
@@ -102,11 +107,63 @@ class CComponentsForm;
 
 /* The OSD form a binding object stands for, handed on so that another
  * binding can take the object as its parent, where a Lua binding hands on
- * its userdata. NULL where the object stands for none. */
-CComponentsForm *pyLookupParentForm(PyObject *kw, const char *what);
+ * its userdata. NULL where the object stands for none. With a form, owner
+ * is set to a new reference to the object the form belongs to, the one
+ * its capsule holds, and to NULL without one: the owner deletes the
+ * widgets in its form when it goes, so a widget holds the owner until it
+ * is deleted itself and drops the reference after that. */
+CComponentsForm *pyLookupParentForm(PyObject *kw, const char *what, PyObject **owner);
 
 /* Where the running script stands, "file:line", as the Lua bindings name
  * it for a notice. Answers "" when there is nothing to name. */
 std::string pyScriptWhere(void);
+
+/* The remote control, which one thread at a time reads. GetInput() holds it
+ * while it waits for a key and lets the interpreter go meanwhile, so that
+ * the other threads of a script run on. A dialog that reads the keys holds
+ * it as well but keeps the interpreter, since a thread running beside the
+ * dialog could draw into it.
+ *
+ * It is handed on in the order it was asked for, and the thread that holds
+ * it can take it again. A thread never waits for it while it holds the
+ * interpreter: the interpreter is let go first and taken again once the
+ * remote is held. */
+class CPyRemote
+{
+	public:
+		/* Takes the remote for the calling thread. With wait false it is
+		 * taken only where that needs no wait, and held() tells. */
+		explicit CPyRemote(bool wait = true);
+		~CPyRemote();
+		bool held() const { return is_held; }
+
+		/* A thread that waits for another one without the interpreter
+		 * lets go of the remote meanwhile, since the other one may wait
+		 * for it: suspend() lets go of it altogether and answers how
+		 * often it was held, resume() takes it again as often. */
+		static int suspend(void);
+		static void resume(int depth);
+
+	private:
+		bool is_held;
+};
+
+/* Lives while Python code of the script runs from inside a dialog, such as
+ * the callable of a menu row: the remote is let go of until the end of the
+ * scope, so that the code can wait for another thread of the script that
+ * reads the keys, and is taken again with the interpreter let go. */
+class CPyRemoteLetGo
+{
+	public:
+		CPyRemoteLetGo();
+		~CPyRemoteLetGo();
+
+	private:
+		int depth;
+};
+
+/* An error message of a script, shown with the remote and the interpreter
+ * held. Without a title it bears the one the box gives an error. */
+void pyShowError(const char *msg, const char *title = NULL);
 
 #endif // _PYINSTANCEHELPERS_H

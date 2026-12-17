@@ -131,7 +131,8 @@ Result<Details> details(const std::string &id);
 // The picture of the same name beside the stream, in the order the movie browser looks.
 Result<std::string> coverPath(const std::string &id);
 Result<void> remove(const std::string &id);
-// Order: no-such-recording, playback-running unless stop_playback, recording-playing
+// Order: no-such-recording, plugin-running while a plugin runs, playback-running unless
+// stop_playback, recording-playing
 // during a timeshift, mode-unavailable while the box starts, then box-in-standby
 // unless wake. cec false wakes the box without the television, as on a zap
 // (channels::wakeLeavingTv).
@@ -152,6 +153,12 @@ std::string playingPath();
 // Conflict while the movie player plays a file and stop_playback is not set. A web
 // channel plays in another player, which never notes, and a timeshift is no file.
 Result<void> playbackAllows(bool stop_playback);
+
+/* Conflict while the movie player plays anything it notes: a recording, a file, a
+   stream or the time shift. Its loop then takes the messages a mode change and a shift
+   travel on and acts on them under the player, and the TV and radio keys change no
+   mode there either. A web channel plays in the other player, under the main loop. */
+Result<void> playerIdle();
 
 } // namespace archive
 } // namespace coreapi

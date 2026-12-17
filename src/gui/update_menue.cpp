@@ -76,24 +76,10 @@ int CSoftwareUpdate::exec(CMenuTarget *parent, const std::string &/*actionKey*/)
 // shows the menue and options for software update
 int CSoftwareUpdate::showSoftwareUpdate()
 {
-	CMenuForwarder *mf, *update_item;
+	CMenuForwarder *update_item;
 	CMenuWidget softUpdate(LOCALE_MAINMENU_SERVICE, NEUTRINO_ICON_UPDATE, width, MN_WIDGET_ID_SOFTWAREUPDATE);
 
 	softUpdate.addIntroItems(LOCALE_SERVICEMENU_UPDATE);
-
-	unsigned int inetkey = CRCInput::RC_red;
-#if ENABLE_PKG_MANAGEMENT
-	if (COPKGManager::hasOpkgSupport())
-	{
-		// firmware update via opkg
-		COPKGManager *man = new COPKGManager();
-		mf = new CMenuDForwarder(LOCALE_OPKG_TITLE, true, NULL, man, NULL, CRCInput::RC_red);
-		mf->OnPaintItem.connect(sigc::bind(sigc::mem_fun(man, &COPKGManager::setUpdateStateIcon2Item), mf));
-		mf->setHint(NEUTRINO_ICON_HINT_SW_UPDATE, LOCALE_MENU_HINT_OPKG);
-		softUpdate.addItem(mf);
-		inetkey = CRCInput::convertDigitToKey(1);
-	}
-#endif
 
 	bool allow_update = !CRecordManager::getInstance()->RecordingStatus() || CRecordManager::getInstance()->TimeshiftOnly();
 
@@ -101,7 +87,7 @@ int CSoftwareUpdate::showSoftwareUpdate()
 	flash.enableNotify(false);
 
 	// online update
-	update_item = new CMenuForwarder(LOCALE_FLASHUPDATE_CHECKUPDATE_INTERNET, allow_update && file_exists(g_settings.softupdate_url_file.c_str()), NULL, &flash, "inet", inetkey);
+	update_item = new CMenuForwarder(LOCALE_FLASHUPDATE_CHECKUPDATE_INTERNET, allow_update && file_exists(g_settings.softupdate_url_file.c_str()), NULL, &flash, "inet", CRCInput::RC_red);
 	update_item->setHint("", LOCALE_MENU_HINT_SOFTUPDATE_CHECK);
 	softUpdate.addItem(update_item);
 
@@ -110,19 +96,25 @@ int CSoftwareUpdate::showSoftwareUpdate()
 	update_item->setHint("", LOCALE_MENU_HINT_SOFTUPDATE_CHECK_LOCAL);
 	softUpdate.addItem(update_item);
 
-	// settings
-	CUpdateSettings update_settings;
-	mf = new CMenuForwarder(LOCALE_FLASHUPDATE_SETTINGS, true, NULL, &update_settings, NULL, CRCInput::RC_yellow);
-	mf->setHint("", LOCALE_MENU_HINT_SOFTUPDATE_SETTINGS);
-	softUpdate.addItem(mf);
+#if ENABLE_PKG_MANAGEMENT
+	if (COPKGManager::hasOpkgSupport())
+	{
+		// firmware update via opkg
+		COPKGManager *man = new COPKGManager();
+		CMenuForwarder *mf = new CMenuDForwarder(LOCALE_OPKG_TITLE, true, NULL, man, NULL, CRCInput::RC_yellow);
+		mf->OnPaintItem.connect(sigc::bind(sigc::mem_fun(man, &COPKGManager::setUpdateStateIcon2Item), mf));
+		mf->setHint(NEUTRINO_ICON_HINT_SW_UPDATE, LOCALE_MENU_HINT_OPKG);
+		softUpdate.addItem(mf);
+	}
+#endif
 
-#if !HAVE_ARM_HARDWARE && !HAVE_MIPS_HARDWARE
+#if HAVE_CST_HARDWARE
 	softUpdate.addItem(GenericMenuSeparatorLine);
 
 	// expert-functions
 	CMenuWidget mtdexpert(LOCALE_FLASHUPDATE_EXPERTFUNCTIONS, NEUTRINO_ICON_UPDATE, width, MN_WIDGET_ID_MTDEXPERT);
 	showSoftwareUpdateExpert(&mtdexpert);
-	mf = new CMenuForwarder(LOCALE_FLASHUPDATE_EXPERTFUNCTIONS, true, NULL, &mtdexpert, NULL, CRCInput::RC_blue);
+	CMenuForwarder *mf = new CMenuForwarder(LOCALE_FLASHUPDATE_EXPERTFUNCTIONS, true, NULL, &mtdexpert, NULL, CRCInput::RC_blue);
 	mf->setHint("", LOCALE_MENU_HINT_SOFTUPDATE_EXPERT);
 	softUpdate.addItem(mf);
 #endif
@@ -132,14 +124,21 @@ int CSoftwareUpdate::showSoftwareUpdate()
 #ifdef BOXMODEL_CST_HD2
 	softUpdate.addItem(GenericMenuSeparatorLine);
 
-	mf = new CMenuDForwarder(LOCALE_FLASHUPDATE_CREATEIMAGE_MENU, true, NULL, new CFlashExpertSetup(), NULL, CRCInput::convertDigitToKey(nextShortcut));
-	mf->setHint("", LOCALE_MENU_HINT_SOFTUPDATE_CREATEIMAGE_MENU);
-	softUpdate.addItem(mf);
+	CMenuForwarder *create_image = new CMenuDForwarder(LOCALE_FLASHUPDATE_CREATEIMAGE_MENU, true, NULL, new CFlashExpertSetup(), NULL, CRCInput::convertDigitToKey(nextShortcut));
+	create_image->setHint("", LOCALE_MENU_HINT_SOFTUPDATE_CREATEIMAGE_MENU);
+	softUpdate.addItem(create_image);
 #endif
 
 	// plugins with software manage integration
 	nextShortcut = (unsigned int)softUpdate.getNextShortcut();
 	softUpdate.integratePlugins(PLUGIN_INTEGRATION_SOFTWARE_MANAGE, nextShortcut);
+
+	// settings, always the last item
+	softUpdate.addItem(GenericMenuSeparatorLine);
+	CUpdateSettings update_settings;
+	CMenuForwarder *settings = new CMenuForwarder(LOCALE_FLASHUPDATE_SETTINGS, true, NULL, &update_settings, NULL, CRCInput::RC_0);
+	settings->setHint("", LOCALE_MENU_HINT_SOFTUPDATE_SETTINGS);
+	softUpdate.addItem(settings);
 
 	int res = softUpdate.exec(NULL, "");
 	return res;

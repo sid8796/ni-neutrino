@@ -27,8 +27,7 @@ FORCE:
 # here exactly as src/coreapi/check-layering.sh hangs on "all" in its own
 # Makefile.am - the autotools way in, and silent when it passes.
 #
-# A build that does not read these makefiles has to be told to run it, and
-# ni-buildsystem is one of those:
+# A build that does not read these makefiles has to be told to run it:
 #	sh src/scriptapi/check-scriptapi.sh <top of the tree>
 # Hence the top of the tree as an argument: the check reads both bindings and
 # the layer, wherever the tree stands.
@@ -54,24 +53,24 @@ endif
 AM_CPPFLAGS += \
 	-I$(top_builddir) \
 	-I$(top_srcdir) \
-	-I$(top_srcdir)/src \
-	-I$(top_srcdir)/src/include \
 	-I$(top_srcdir)/lib \
+	-I$(top_srcdir)/lib/connection \
+	-I$(top_srcdir)/lib/jsoncpp \
+	-I$(top_srcdir)/lib/libconfigfile \
 	-I$(top_srcdir)/lib/libeventserver \
 	-I$(top_srcdir)/lib/libnet \
-	-I$(top_srcdir)/lib/libconfigfile \
-	-I$(top_srcdir)/lib/connection \
-	-I$(top_srcdir)/lib/xmltree \
 	-I$(top_srcdir)/lib/libupnpclient \
-	-I$(top_srcdir)/lib/jsoncpp \
-	@SIGC_CFLAGS@ \
-	@CURL_CFLAGS@ \
-	@FREETYPE_CFLAGS@ \
+	-I$(top_srcdir)/lib/xmltree \
+	-I$(top_srcdir)/src \
+	-I$(top_srcdir)/src/include \
 	@AVFORMAT_CFLAGS@ \
 	@AVUTIL_CFLAGS@ \
+	@CURL_CFLAGS@ \
+	@FREETYPE_CFLAGS@ \
+	@HWLIB_CFLAGS@ \
 	@LUA_CFLAGS@ \
 	@PYTHON_CFLAGS@ \
-	@HWLIB_CFLAGS@
+	@SIGC_CFLAGS@
 
 noinst_LIBRARIES = libtimerlist.a libneutrino_gui.a libneutrino_gui2.a
 
@@ -224,12 +223,6 @@ if ENABLE_UPNP
 libneutrino_gui2_a_SOURCES += \
 	upnpbrowser.cpp
 endif
-
-# The script API both bindings build their windows with. A library of its own,
-# and not a part of libneutrino_gui.a, because it has to stand behind the
-# bindings on the link line: an archive answers only what something on the line
-# has asked for already, and the bindings ask after the gui archive has been
-# passed, so a part of it would be drawn in one pass too late.
 
 libtimerlist_a_SOURCES = \
 	timerlist.cpp

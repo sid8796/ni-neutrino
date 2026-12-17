@@ -7,6 +7,7 @@
  *	v = video.new()
  *	v.zapitStopPlayBack()
  *	key = v.PlayFile("title", "/tmp/movie.ts")
+ *	key = v.PlayFile("title", url, drmhandler_parameters={"license_url": ..., "wv_device": ...})
  *	v.channelRezap()
  *
  * setInfoFunc takes a callable where the Lua binding takes the name of one
@@ -31,12 +32,18 @@
 
 #include "pyinstance_helpers.h"
 
+#include <vector>
+
+#include <scriptapi/script_video.h>
+
 class CPyVideo
 {
 	public:
 		bool singlePlay;
+		bool live;
+		std::vector<ScriptVideo::Programme> programmes;
 		PyObject *infoFunc;
-		CPyVideo() { singlePlay = false; infoFunc = NULL; }
+		CPyVideo() { singlePlay = false; live = false; infoFunc = NULL; }
 		~CPyVideo() { Py_XDECREF(infoFunc); }
 };
 
@@ -50,6 +57,14 @@ class CPythonInstVideo
 		/* Called by the movie player while a script's play runs, with the
 		 * picture it is showing. */
 		static bool execPythonInfoFunc(PyObject *video, int xres, int yres, int aspectRatio, int framerate);
+		/* Whether a play of a script runs; asked with the interpreter
+		 * held. */
+		static bool playerInUse(void);
+		/* Called by runScript with the interpreter held as a script
+		 * begins and as it ends; the end restores the box that a play of
+		 * the script left blocked, unless a play still runs. */
+		static void scriptBegins(void);
+		static void scriptEnds(void);
 
 	private:
 		static PyObject *VideoNew(PyTypeObject *type, PyObject *args, PyObject *kwds);
@@ -66,6 +81,7 @@ class CPythonInstVideo
 		static PyObject *CreateChannelIDfromUrl(PyObject *self, PyObject *args, PyObject *kwds);
 		static PyObject *GetNeutrinoMode(PyObject *self, PyObject *args, PyObject *kwds);
 		static PyObject *SetSinglePlay(PyObject *self, PyObject *args, PyObject *kwds);
+		static PyObject *SetLive(PyObject *self, PyObject *args, PyObject *kwds);
 };
 
 #endif //_PYVIDEO_H

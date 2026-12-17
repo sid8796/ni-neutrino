@@ -89,6 +89,7 @@ int CLuaInstCCText::CCTextNew(lua_State *L)
 	lua_assert(lua_istable(L,1));
 
 	CLuaCCWindow* parent = NULL;
+	int parent_slot = 0;
 	lua_Integer x=OFFSET_INNER_MID, y=OFFSET_INNER_SMALL, dx=-1, dy=-1;
 	std::string text = "";
 	std::string tmpMode       = "";
@@ -98,7 +99,7 @@ int CLuaInstCCText::CCTextNew(lua_State *L)
 	lua_Unsigned color_body   = (lua_Unsigned)COL_MENUCONTENT_PLUS_0;
 	lua_Unsigned color_shadow = (lua_Unsigned)COL_SHADOW_PLUS_0;
 
-	tableLookup(L, "parent",    (void**)&parent);
+	parent = CLuaInstCCWindow::ParentLookup(L, parent_slot);
 	tableLookup(L, "x",         x);
 	tableLookup(L, "y",         y);
 	tableLookup(L, "dx",        dx);
@@ -143,6 +144,7 @@ int CLuaInstCCText::CCTextNew(lua_State *L)
 	*udata = new CLuaCCText(pars);
 	luaL_getmetatable(L, "ctext");
 	lua_setmetatable(L, -2);
+	(*udata)->parent_ref = CLuaInstCCWindow::ParentHold(L, parent_slot, parent);
 	return 1;
 }
 
@@ -174,11 +176,7 @@ int CLuaInstCCText::CCTextHide(lua_State *L)
 	if ((tableLookup(L, "no_restore", tmp1)) || (tableLookup(L, "no_restore", tmp2)))
 		obsoleteHideParameter(L);
 
-	if (D->parent) {
-		D->ct->setText("", D->mode, g_Font[D->font_text]);
-		D->ct->paint();
-	} else
-		D->ct->hide();
+	D->hide();
 	return 0;
 }
 
@@ -213,7 +211,7 @@ int CLuaInstCCText::CCTextSetText(lua_State *L)
 		tableLookup(L, "mode", mode);
 		tableLookup(L, "font_text", font_text);
 	}
-	D->ct->setText(text, mode, g_Font[font_text]);
+	D->setText(text, (int)mode, (int)font_text);
 	return 0;
 }
 
@@ -305,17 +303,7 @@ int CLuaInstCCText::CCTextSetDimensionsAll(lua_State *L)
 	lua_Integer y = luaL_checkint(L, 3);
 	lua_Integer w = luaL_checkint(L, 4);
 	lua_Integer h = luaL_checkint(L, 5);
-	if(x>-1 && y > -1 && w > 1 && h > 1){
-		if (h > (lua_Integer)CFrameBuffer::getInstance()->getScreenHeight())
-			h = (lua_Integer)CFrameBuffer::getInstance()->getScreenHeight();
-		if (w > (lua_Integer)CFrameBuffer::getInstance()->getScreenWidth())
-			w = (lua_Integer)CFrameBuffer::getInstance()->getScreenWidth();
-		if(x > w)
-			x = 0;
-		if(y > h)
-			y = 0;
-		D->ct->setDimensionsAll(x,y,w,h);
-	}
+	D->setDimensionsAll((int)x, (int)y, (int)w, (int)h);
 	return 0;
 }
 
@@ -324,6 +312,7 @@ int CLuaInstCCText::CCTextDelete(lua_State *L)
 	LUA_DEBUG("CLuaInstCCText::%s %d\n", __func__, lua_gettop(L));
 	CLuaCCText *D = CCTextCheck(L, 1);
 	if (!D) return 0;
+	CLuaInstCCWindow::ParentRelease(L, D->parent_ref);
 	delete D;
 	return 0;
 }

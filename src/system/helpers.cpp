@@ -49,6 +49,13 @@
 #include <fstream>
 #include <linux/hdreg.h>
 #include <linux/fs.h>
+#include <ifaddrs.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <strings.h>
+#include <time.h>
+#include <atomic>
 #include "debug.h"
 #include <driver/fontrenderer.h>
 #include <global.h>
@@ -586,8 +593,10 @@ int safe_mkdir(const char *path)
 {
 	struct statfs s;
 	size_t l = strlen(path);
-	char d[l];
-	safe_strncpy(d, path, l);
+	/* Room for the whole path and its terminator; the parent with the dot
+	   and the terminator appended below is never longer. */
+	char d[l + 1];
+	memcpy(d, path, l + 1);
 
 	// skip trailing slashes
 	while (l > 0 && d[l - 1] == '/')
@@ -836,11 +845,32 @@ std::string getFileName(std::string &file)
 	return _getPathName(file, ".");
 }
 
+// what follows the last dot of a path's last part, nothing without one
+static std::string endingOf(const std::string &part)
+{
+	const std::string::size_type dot = part.find_last_of('.');
+	if (dot == std::string::npos)
+		return "";
+	return part.substr(dot + 1);
+}
+
 std::string getFileExt(std::string &file)
 {
-	std::string f = file;
-	f = _getPathName(f, "?");
-	return _getBaseName(f, ".");
+	// the last part of the path; a '?' ends it, as a file named after an
+	// address keeps the address's query in its name, and a '#' is part of it
+	const std::string name = file.substr(file.find_last_of('/') + 1);
+	return endingOf(name.substr(0, name.find('?')));
+}
+
+std::string getUrlExt(const std::string &url)
+{
+	// the path ends at the first '?' or '#' and starts at the first '/'
+	// behind the host, which follows the scheme's "://" where there is one
+	const std::string address = url.substr(0, url.find_first_of("?#"));
+	const std::string::size_type scheme = address.find("://");
+	if (address.find('/', scheme == std::string::npos ? 0 : scheme + 3) == std::string::npos)
+		return "";
+	return endingOf(address.substr(address.find_last_of('/') + 1));
 }
 
 std::string getBackupSuffix()
@@ -877,6 +907,72 @@ std::string rtrim(std::string &str, const std::string &trimChars)
 {
 	str.erase(str.find_last_not_of(trimChars) + 1);
 	return str;
+}
+
+std::string shellWord(const std::string &v)
+{
+	std::string out = "'";
+	for (size_t i = 0; i < v.size(); ++i)
+	{
+		if (v[i] == '\'')
+			out += "'\\''";
+		else
+			out += v[i];
+	}
+	return out + "'";
+}
+
+std::string typedFileName(const std::string &typed, const std::string &suffix)
+{
+	/* A '/' would put the file outside the folder the name is typed for,
+	 * a control character makes the name unreadable in a file list. */
+	std::string clean;
+	for (size_t i = 0; i < typed.size(); i++) {
+		const char c = typed[i];
+		if (c == '/' || (unsigned char)c < 0x20)
+			continue;
+		clean += c;
+	}
+
+	const size_t first = clean.find_first_not_of(' ');
+	const size_t last = clean.find_last_not_of(' ');
+	if (first == std::string::npos)
+		clean.clear();
+	else
+		clean = clean.substr(first, last - first + 1);
+
+	/* The caller appends its suffix itself: a typed one would come twice,
+	 * <name>.m3u.m3u. */
+	if (!suffix.empty() && clean.size() >= suffix.size() &&
+	    clean.compare(clean.size() - suffix.size(), suffix.size(), suffix) == 0)
+		clean.erase(clean.size() - suffix.size());
+
+	/* A name of nothing but dots would name the folder itself, its parent
+	 * or a hidden file, and reads as punctuation in a list. Treat it like
+	 * an empty name. */
+	if (clean.find_first_not_of('.') == std::string::npos)
+		clean.clear();
+
+	return clean;
+}
+
+bool screenshotNameOk(const std::string &name)
+{
+	if (name.empty() || name.find('/') != std::string::npos)
+		return false;
+	for (size_t i = 0; i < name.size(); i++)
+		if ((unsigned char) name[i] < 0x20 || name[i] == 0x7f)
+			return false;
+	return true;
+}
+
+std::string pluginCfgName(const std::string &file)
+{
+	static const std::string ending(".cfg");
+	if (file.size() <= ending.size()
+	    || file.compare(file.size() - ending.size(), ending.size(), ending) != 0)
+		return std::string();
+	return file.substr(0, file.size() - ending.size());
 }
 
 std::string cutString(const std::string str, int msgFont, const int width)
@@ -958,64 +1054,12 @@ std::string &str_replace(const std::string &search, const std::string &replace, 
 	return text;
 }
 
-/*
- * ported from:
- * https://stackoverflow.com/questions/779875/what-is-the-function-to-replace-string-in-c
- *
- * You must delete the result if result is non-NULL
- */
-const char *cstr_replace(const char *search, const char *replace, const char *text)
-{
-	const char *result;	// the return string
-	const char *ins;	// the next insert point
-	char *tmp;		// varies
-	int len_search;		// length of search (the string to remove)
-	int len_replace;	// length of replace (the string to replace search with)
-	int len_front;		// distance between search and end of last search
-	int count;		// number of replacements
-
-	// sanity checks and initialization
-	if (!text || !search)
-		return NULL;
-	len_search = strlen(search);
-	if (len_search == 0)
-		return NULL; // empty search causes infinite loop during count
-	if (!replace)
-		replace = "";
-	len_replace = strlen(replace);
-
-	// count the number of replacements needed
-	ins = text;
-	for (count = 0; (tmp = (char *)strstr(ins, search)); ++count)
-		ins = tmp + len_search;
-
-	int len_tmp = strlen(text) + (len_replace - len_search) * count + 1;
-	tmp = new char[len_tmp];
-	memset(tmp, '\0', len_tmp);
-	result = (const char *)tmp;
-
-	if (!result)
-		return NULL;
-
-	// first time through the loop, all the variable are set correctly
-	// from here on,
-	//    tmp points to the end of the result string
-	//    ins points to the next occurrence of search in text
-	//    text points to the remainder of text after "end of search"
-	while (count--)
-	{
-		ins = strstr(text, search);
-		len_front = ins - text;
-		tmp = strncpy(tmp, text, len_front) + len_front;
-		tmp = strncpy(tmp, replace, len_replace) + len_replace;
-		text += len_front + len_search; // move to next "end of search"
-	}
-	safe_strncpy(tmp, text, strlen(text));
-	return result;
-}
-
 std::string &htmlEntityDecode(std::string &text)
 {
+	// every entity below starts with '&'
+	if (text.find('&') == std::string::npos)
+		return text;
+
 	struct decode_table
 	{
 		const char *code;
@@ -2061,15 +2105,19 @@ std::string randomString(unsigned int length)
 std::string randomFile(std::string suffix, std::string directory, unsigned int length)
 {
 	mkdir(directory.c_str(), 0755);
-	return directory + "/" + randomString(length) + "." + suffix;
+	std::string file = directory + "/" + randomString(length);
+	if (!suffix.empty())
+		file += "." + suffix;
+	return file;
 }
 
 std::string downloadUrlToRandomFile(std::string url, std::string directory, unsigned int length, unsigned int timeout)
 {
 	if (strstr(url.c_str(), "://"))
 	{
-		std::string file = randomFile(url.substr(url.find_last_of(".") + 1), directory, length);
-		if (downloadUrl(url, file, " ", timeout))
+		// a last path part without a dot gives a name without an ending
+		std::string file = randomFile(getUrlExt(url), directory, length);
+		if (downloadListedUrl(url, file, " ", timeout))
 			return file;
 	}
 	return url;
@@ -2088,10 +2136,14 @@ std::string downloadUrlToLogo(std::string url, std::string directory, t_channel_
 		snprintf(strChnId, 16, "%llx", channel_id & 0xFFFFFFFFFFFFULL);
 		strChnId[15] = '\0';
 
-		std::string file = directory + "/" + strChnId + url.substr(url.find_last_of("."));
+		// a last path part without a dot gives a name without an ending
+		std::string file = directory + "/" + strChnId;
+		const std::string ext = getUrlExt(url);
+		if (!ext.empty())
+			file += "." + ext;
 		if (file_exists(file))
 			return file;
-		if (downloadUrl(url, file, " ", timeout))
+		if (downloadListedUrl(url, file, " ", timeout))
 			return file;
 	}
 	return url;
@@ -2175,18 +2227,308 @@ bool getUrl(std::string &url, std::string &answer, std::string userAgent, unsign
 	return true;
 }
 
-bool downloadUrl(std::string url, std::string file, std::string userAgent, unsigned int timeout)
+namespace
 {
-	dprintf(DEBUG_INFO, "[%s - %d] url: %s\tfile: %s\tuserAgent: %s\n", __func__, __LINE__, url.c_str(), file.c_str(), userAgent.c_str());
 
-	CURL *curl_handle = curl_easy_init();
+/* What counts as this machine for a listed fetch in place of the rule, NULL
+   for the rule. Set by the unit tests while no fetch runs. */
+const std::vector<std::string> *listed_refused_override_ = NULL;
+// every connection a listed fetch refused
+std::atomic<unsigned> listed_refusals_(0);
 
-	FILE *fp = fopen(file.c_str(), "wb");
-	if (fp == NULL)
+/* A numeric address as bytes, four for IPv4 and sixteen for IPv6. An IPv4
+   address in the IPv6 mapped form comes out as IPv4, so that both spellings
+   of one address compare equal. The zone of an IPv6 address is dropped: it
+   names the link, not the machine. */
+struct ListedAddress
+{
+	int           family;
+	unsigned char bytes[16];
+};
+
+bool readListedAddress(const std::string &text, ListedAddress &out)
+{
+	memset(&out, 0, sizeof(out));
+	if (text.empty() || text.find('\0') != std::string::npos)
+		return false;
+	if (text.find(':') != std::string::npos)
+	{
+		const std::string bare = text.substr(0, text.find('%'));
+		struct in6_addr a;
+		if (inet_pton(AF_INET6, bare.c_str(), &a) != 1)
+			return false;
+		if (IN6_IS_ADDR_V4MAPPED(&a))
+		{
+			out.family = AF_INET;
+			memcpy(out.bytes, &a.s6_addr[12], 4);
+		}
+		else
+		{
+			out.family = AF_INET6;
+			memcpy(out.bytes, a.s6_addr, 16);
+		}
+		return true;
+	}
+	struct in_addr a;
+	if (inet_pton(AF_INET, text.c_str(), &a) != 1)
+		return false;
+	out.family = AF_INET;
+	memcpy(out.bytes, &a, 4);
+	return true;
+}
+
+bool amongListedAddresses(const ListedAddress &a, const std::vector<std::string> &list)
+{
+	for (size_t i = 0; i < list.size(); ++i)
+	{
+		ListedAddress b;
+		if (!readListedAddress(list[i], b) || b.family != a.family)
+			continue;
+		if (memcmp(a.bytes, b.bytes, a.family == AF_INET ? 4 : 16) == 0)
+			return true;
+	}
+	return false;
+}
+
+/* The addresses of this box's interfaces, as text. False when they cannot all
+   be listed, which the caller takes as a refusal: an address left out would
+   be one let through. */
+bool ownInterfaceAddresses(std::vector<std::string> &out)
+{
+	struct ifaddrs *list = NULL;
+	if (getifaddrs(&list) != 0)
+		return false;
+	bool complete = true;
+	for (struct ifaddrs *i = list; i != NULL && complete; i = i->ifa_next)
+	{
+		if (i->ifa_addr == NULL)
+			continue;
+		const int family = i->ifa_addr->sa_family;
+		const void *where;
+		if (family == AF_INET)
+			where = &((const struct sockaddr_in *) i->ifa_addr)->sin_addr;
+		else if (family == AF_INET6)
+			where = &((const struct sockaddr_in6 *) i->ifa_addr)->sin6_addr;
+		else
+			continue;
+		char buf[INET6_ADDRSTRLEN];
+		if (inet_ntop(family, where, buf, sizeof(buf)) == NULL)
+			complete = false;
+		else
+			out.push_back(buf);
+	}
+	freeifaddrs(list);
+	return complete;
+}
+
+// The address curl is about to connect to, as text; false for another family.
+bool listedSocketText(const struct curl_sockaddr *a, std::string &out)
+{
+	const void *where;
+	if (a->family == AF_INET)
+		where = &((const struct sockaddr_in *) &a->addr)->sin_addr;
+	else if (a->family == AF_INET6)
+		where = &((const struct sockaddr_in6 *) &a->addr)->sin6_addr;
+	else
+		return false;
+	char buf[INET6_ADDRSTRLEN];
+	if (inet_ntop(a->family, where, buf, sizeof(buf)) == NULL)
+		return false;
+	out = buf;
+	return true;
+}
+
+/* Where each connection of a listed fetch is decided, including every further
+   address curl tries for one name. Deciding on the address curl connects to,
+   not on the name the list gives, also refuses a name that resolves to this
+   machine, and leaves nothing between the check and the connection. */
+curl_socket_t listedOpenSocket(void *cls, curlsocktype purpose, struct curl_sockaddr *address)
+{
+	(void) purpose;
+	bool refuse = true;
+	std::string text;
+	if (listedSocketText(address, text))
+	{
+		const std::vector<std::string> *instead = listed_refused_override_;
+		if (instead != NULL)
+		{
+			ListedAddress a;
+			refuse = !readListedAddress(text, a) || amongListedAddresses(a, *instead);
+		}
+		else
+		{
+			std::vector<std::string> own;
+			refuse = !ownInterfaceAddresses(own) || listedFetchIsThisMachine(text, own);
+		}
+	}
+	if (refuse)
+	{
+		*(bool *) cls = true;
+		++listed_refusals_;
+		return CURL_SOCKET_BAD;
+	}
+	const int fd = ::socket(address->family, address->socktype, address->protocol);
+	return fd < 0 ? CURL_SOCKET_BAD : (curl_socket_t) fd;
+}
+
+/* The form a listed address has to have before curl sees it: http or https,
+   no space and no control character, at most 4096 characters. */
+bool listedUrlAcceptable(const std::string &url)
+{
+	if (url.empty() || url.size() > 4096)
+		return false;
+	for (size_t i = 0; i < url.size(); ++i)
+	{
+		const unsigned char c = (unsigned char) url[i];
+		if (c <= 0x20 || c == 0x7F)
+			return false;
+	}
+	return strncasecmp(url.c_str(), "http://", 7) == 0 || strncasecmp(url.c_str(), "https://", 8) == 0;
+}
+
+/* An address or a path as a line of the log shows it: a control character
+   written as \xNN, so that the line stays one, and a long one cut off with
+   "...". Kept on the stack, so that writing the line allocates nothing. */
+struct LoggedText
+{
+	char text[512];
+
+	explicit LoggedText(const std::string &s)
+	{
+		size_t n = 0;
+		for (size_t i = 0; i < s.size(); ++i)
+		{
+			const unsigned char c = (unsigned char) s[i];
+			const bool control = c < 0x20 || c == 0x7F;
+			// room for this character, "..." and the closing null
+			if (n + (control ? 4 : 1) + 4 > sizeof(text))
+			{
+				memcpy(text + n, "...", 4);
+				return;
+			}
+			if (control)
+			{
+				snprintf(text + n, 5, "\\x%02x", c);
+				n += 4;
+			}
+			else
+				text[n++] = (char) c;
+		}
+		text[n] = '\0';
+	}
+};
+
+// how many side file names the process has made without /dev/urandom
+std::atomic<unsigned> side_names_(0);
+
+/* Eight characters from 0-9a-z for the name of a side file: lowercase only,
+   because vfat and cifs compare names regardless of case. They come from
+   /dev/urandom; where it cannot be read, from the process, a count of the
+   process's own (fetches run on several threads at once) and the clock. The
+   name only has to be unique, and O_EXCL refuses one that is taken. */
+std::string sideNameCharacters()
+{
+	static const char kChars[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+	unsigned char bytes[8];
+	bool got = false;
+	const int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+	if (fd >= 0)
+	{
+		got = read(fd, bytes, sizeof(bytes)) == (ssize_t) sizeof(bytes);
+		close(fd);
+	}
+	std::string name(sizeof(bytes), '0');
+	if (got)
+	{
+		for (size_t i = 0; i < name.size(); ++i)
+			name[i] = kChars[bytes[i] % 36];
+		return name;
+	}
+	struct timespec now;
+	if (clock_gettime(CLOCK_REALTIME, &now) != 0)
+	{
+		now.tv_sec = 0;
+		now.tv_nsec = 0;
+	}
+	unsigned long long v = (unsigned long long) getpid();
+	v = v * 0x9E3779B97F4A7C15ULL ^ side_names_.fetch_add(1);
+	v = v * 0x9E3779B97F4A7C15ULL ^ (unsigned long long) now.tv_sec;
+	v = v * 0x9E3779B97F4A7C15ULL ^ (unsigned long long) now.tv_nsec;
+	v ^= v >> 29;
+	for (size_t i = 0; i < name.size(); ++i)
+	{
+		name[i] = kChars[v % 36];
+		v /= 36;
+	}
+	return name;
+}
+
+/* A new file beside path, in its folder (the current one for a path without
+   a slash, / for a path right under it), named ".download-" and eight
+   characters; side gets its name. The name does not depend on path, so a
+   long name does not fail for want of room. O_EXCL refuses a name that is
+   taken, a symbolic link among them, and a few more are tried then. The
+   mode follows the umask, as that of fopen does, with no fchmod, which fails
+   on vfat, exfat and cifs. -1 when no such file can be made. */
+int openBeside(const std::string &path, std::string &side)
+{
+	const std::string::size_type slash = path.rfind('/');
+	const std::string dir = slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
+	for (int tries = 0; tries < 8; ++tries)
+	{
+		side = dir + ".download-" + sideNameCharacters();
+		const int fd = open(side.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+		if (fd >= 0 || errno != EEXIST)
+			return fd;
+	}
+	return -1;
+}
+
+/* The fetch behind downloadUrl and downloadListedUrl; listed applies the rules
+   of downloadListedUrl, and refused is what it says there. */
+bool fetchToFile(const std::string &url, const std::string &file, const std::string &userAgent,
+		 unsigned int timeout, bool listed, bool *refused)
+{
+	dprintf(DEBUG_INFO, "[%s] url: %s\tfile: %s\tuserAgent: %s\n", listed ? "downloadListedUrl" : "downloadUrl",
+		LoggedText(url).text, LoggedText(file).text, userAgent.c_str());
+	if (refused != NULL)
+		*refused = false;
+
+	if (listed && !listedUrlAcceptable(url))
+	{
+		dprintf(DEBUG_NORMAL, "[downloadListedUrl] refused (protocol): %s\n", LoggedText(url).text);
+		if (refused != NULL)
+			*refused = true;
+		return false;
+	}
+
+	/* Written into a file of its own beside file and renamed into place once
+	   complete: whoever reads file meanwhile finds what it held, a fetch that
+	   fails leaves it so, and of two fetches into one file the one renamed
+	   last leaves its whole content there. */
+	std::string side;
+	const int fd = openBeside(file, side);
+	if (fd < 0)
 	{
 		perror(file.c_str());
 		return false;
 	}
+	FILE *fp = fdopen(fd, "wb");
+	if (fp == NULL)
+	{
+		perror(side.c_str());
+		close(fd);
+		unlink(side.c_str());
+		return false;
+	}
+	CURL *curl_handle = curl_easy_init();
+	if (curl_handle == NULL)
+	{
+		fclose(fp);
+		unlink(side.c_str());
+		return false;
+	}
+
 	curl_easy_setopt(curl_handle, CURLOPT_URL, url.c_str());
 	curl_easy_setopt(curl_handle, CURLOPT_WRITEFUNCTION, NULL);
 	curl_easy_setopt(curl_handle, CURLOPT_FILE, fp);
@@ -2196,44 +2538,128 @@ bool downloadUrl(std::string url, std::string file, std::string userAgent, unsig
 	curl_easy_setopt(curl_handle, CURLOPT_SSL_VERIFYPEER, false);
 	curl_easy_setopt(curl_handle, CURLOPT_USERAGENT, userAgent.c_str());
 
-	/* Copied under the lock: the logo lookup of the web server and of the display
-	   threads, the channel daemon's web channel download and the XMLTV import
-	   reach this off the box's loop, and the box's loop assigns to the same
-	   members from a screen. */
-	const std::string proxy = settingsText(g_settings.softupdate_proxyserver);
-	if (!proxy.empty())
+	bool connection_refused = false;
+	if (listed)
 	{
-		curl_easy_setopt(curl_handle, CURLOPT_PROXY, proxy.c_str());
-		const std::string proxyuser = settingsText(g_settings.softupdate_proxyusername);
-		if (!proxyuser.empty())
+		const bool checked = curl_easy_setopt(curl_handle, CURLOPT_OPENSOCKETFUNCTION, &listedOpenSocket) == CURLE_OK
+				     && curl_easy_setopt(curl_handle, CURLOPT_OPENSOCKETDATA, &connection_refused) == CURLE_OK;
+		/* The same limit for a redirection, so that it does not depend on
+		   redirections staying off. */
+#if CURL_AT_LEAST_VERSION(7, 85, 0)
+		curl_easy_setopt(curl_handle, CURLOPT_PROTOCOLS_STR, "http,https");
+		curl_easy_setopt(curl_handle, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
+#else
+		curl_easy_setopt(curl_handle, CURLOPT_PROTOCOLS, (long) (CURLPROTO_HTTP | CURLPROTO_HTTPS));
+		curl_easy_setopt(curl_handle, CURLOPT_REDIR_PROTOCOLS, (long) (CURLPROTO_HTTP | CURLPROTO_HTTPS));
+#endif
+		/* No proxy, not even one the environment names: through a proxy the
+		   address checked would be the proxy's, and the proxy would connect
+		   wherever the list says. A curl built without proxies refuses the
+		   option as unknown or not built in, and has none to go through. */
+		const CURLcode proxy = curl_easy_setopt(curl_handle, CURLOPT_PROXY, "");
+		if (!checked || (proxy != CURLE_OK && proxy != CURLE_UNKNOWN_OPTION && proxy != CURLE_NOT_BUILT_IN))
 		{
-			std::string tmp = proxyuser + ":" + settingsText(g_settings.softupdate_proxypassword);
-			curl_easy_setopt(curl_handle, CURLOPT_PROXYUSERPWD, tmp.c_str());
+			dprintf(DEBUG_NORMAL, "[downloadListedUrl] not fetched, its rules could not be set: %s\n",
+				LoggedText(url).text);
+			curl_easy_cleanup(curl_handle);
+			fclose(fp);
+			unlink(side.c_str());
+			return false;
+		}
+	}
+	else
+	{
+		/* Copied under the lock: the channel daemon's web channel download and
+		   the XMLTV import reach this off the box's loop, and the box's loop
+		   assigns to the same members from a screen. */
+		const std::string proxy = settingsText(g_settings.softupdate_proxyserver);
+		if (!proxy.empty())
+		{
+			curl_easy_setopt(curl_handle, CURLOPT_PROXY, proxy.c_str());
+			const std::string proxyuser = settingsText(g_settings.softupdate_proxyusername);
+			if (!proxyuser.empty())
+			{
+				std::string tmp = proxyuser + ":" + settingsText(g_settings.softupdate_proxypassword);
+				curl_easy_setopt(curl_handle, CURLOPT_PROXYUSERPWD, tmp.c_str());
+			}
 		}
 	}
 
 	char cerror[CURL_ERROR_SIZE];
+	cerror[0] = '\0';
 	curl_easy_setopt(curl_handle, CURLOPT_ERRORBUFFER, cerror);
 
 	CURLcode httpres = curl_easy_perform(curl_handle);
-
-	double dsize;
-#if CURL_AT_LEAST_VERSION( 7,55,0 )
-	curl_easy_getinfo(curl_handle, CURLINFO_SIZE_DOWNLOAD_T, &dsize);
-#else
-	curl_easy_getinfo(curl_handle, CURLINFO_SIZE_DOWNLOAD, &dsize);
-#endif
 	curl_easy_cleanup(curl_handle);
-	fclose(fp);
+
+	// what stdio still holds has to reach the file as well
+	const bool written = fflush(fp) == 0 && !ferror(fp);
+	const bool closed = fclose(fp) == 0;
 
 	if (httpres != 0)
 	{
 		dprintf(DEBUG_NORMAL, "curl error: %s (%s)\n", cerror, url.c_str());
-		unlink(file.c_str());
+		unlink(side.c_str());
+		if (connection_refused)
+		{
+			dprintf(DEBUG_NORMAL, "[downloadListedUrl] refused (address): %s\n", LoggedText(url).text);
+			if (refused != NULL)
+				*refused = true;
+		}
+		return false;
+	}
+	if (!written || !closed || rename(side.c_str(), file.c_str()) != 0)
+	{
+		perror(file.c_str());
+		unlink(side.c_str());
 		return false;
 	}
 
 	return true;
+}
+
+} // namespace
+
+bool downloadUrl(std::string url, std::string file, std::string userAgent, unsigned int timeout)
+{
+	return fetchToFile(url, file, userAgent, timeout, false, NULL);
+}
+
+bool downloadListedUrl(const std::string &url, const std::string &file, const std::string &userAgent,
+		       unsigned int timeout, bool *refused)
+{
+	return fetchToFile(url, file, userAgent, timeout, true, refused);
+}
+
+bool listedFetchIsThisMachine(const std::string &addr, const std::vector<std::string> &own)
+{
+	ListedAddress a;
+	if (!readListedAddress(addr, a))
+		return true;
+	if (a.family == AF_INET)
+	{
+		// 127.0.0.0/8 and 0.0.0.0/8
+		if (a.bytes[0] == 127 || a.bytes[0] == 0)
+			return true;
+	}
+	else
+	{
+		// ::/96, which holds :: and ::1
+		static const unsigned char zeros[12] = { 0 };
+		if (memcmp(a.bytes, zeros, sizeof(zeros)) == 0)
+			return true;
+	}
+	return amongListedAddresses(a, own);
+}
+
+void setListedFetchRefusedForTest(const std::vector<std::string> *addrs)
+{
+	listed_refused_override_ = addrs;
+}
+
+unsigned listedFetchRefusalsForTest()
+{
+	return listed_refusals_.load();
 }
 
 std::string decodeUrl(std::string url)
@@ -2385,7 +2811,7 @@ int getActivePartition()
 		}
 		fclose(f);
 	}
-#elif BOXMODEL_HD51 || BOXMODEL_BRE2ZE4K || BOXMODEL_H7 || BOXMODEL_E4HDULTRA || BOXMODEL_PROTEK4K || BOXMODEL_HD60 || BOXMODEL_HD61 || BOXMODEL_MULTIBOX || BOXMODEL_MULTIBOXSE || BOXMODEL_OSMIO4K || BOXMODEL_OSMIO4KPLUS
+#elif BOXMODEL_HD51 || BOXMODEL_BRE2ZE4K || BOXMODEL_H7 || BOXMODEL_E4HDULTRA || BOXMODEL_PROTEK4K || BOXMODEL_HD60 || BOXMODEL_HD61 || BOXMODEL_MULTIBOX || BOXMODEL_MULTIBOXSE || BOXMODEL_OSMINI4K || BOXMODEL_OSMIO4K || BOXMODEL_OSMIO4KPLUS
 	FILE *f;
 	// first check for subdirboot layout
 	f = fopen("/sys/firmware/devicetree/base/chosen/bootargs", "r");
@@ -2425,6 +2851,33 @@ int getActivePartition()
 			fclose(f);
 		}
 	}
+#if BOXMODEL_OSMINI4K || BOXMODEL_OSMIO4K || BOXMODEL_OSMIO4KPLUS
+	/* the Edision boxes boot root=/dev/mmcblk1p3, p5, p7 or p9 for the
+	   slots 1 to 4 (the STARTUP files the image writes into /boot), in
+	   case the device tree names no kernel device */
+	if (c < 0)
+	{
+		f = fopen("/proc/cmdline", "r");
+		if (f)
+		{
+			char line[1024];
+			if (fgets(line, sizeof(line), f) != NULL)
+			{
+				const char *root = strstr(line, "root=/dev/mmcblk1p");
+				if (root)
+				{
+					int part = atoi(root + strlen("root=/dev/mmcblk1p"));
+					if (part == 3 || part == 5 || part == 7 || part == 9)
+					{
+						c = (part - 1) / 2;
+						dprintf(DEBUG_NORMAL, "Current partition from root: %d\n", c);
+					}
+				}
+			}
+			fclose(f);
+		}
+	}
+#endif
 #endif
 
 	return c;

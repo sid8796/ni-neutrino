@@ -7,18 +7,14 @@
 AM_CXXFLAGS = -std=c++11 -fno-rtti -fexceptions -Wall -Wextra -Werror=missing-field-initializers -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS
 
 AM_CPPFLAGS = \
-	-I$(srcdir) \
 	-I$(top_builddir) \
-	-I$(top_srcdir) \
 	-I$(top_srcdir)/lib \
+	-I$(top_srcdir)/lib/connection \
+	-I$(top_srcdir)/lib/libconfigfile \
+	-I$(top_srcdir)/lib/libeventserver \
+	-I$(top_srcdir)/lib/xmltree \
 	-I$(top_srcdir)/src \
 	-I$(top_srcdir)/src/include \
-	-I$(top_srcdir)/lib/connection \
-	-I$(top_srcdir)/lib/xmltree \
-	-I$(top_srcdir)/lib/libeventserver \
-	-I$(top_srcdir)/lib/libconfigfile \
-	-I$(top_srcdir)/lib/timerdclient \
-	-I$(top_srcdir)/lib/sectionsdclient \
 	@HWLIB_CFLAGS@
 
 # The table of key names is generated beside the tool that first needed it, out
@@ -40,11 +36,13 @@ noinst_LIBRARIES = libcoreapi.a
 
 libcoreapi_a_SOURCES = \
 	base/deps.cpp \
+	base/editgate.cpp \
 	box/channelsource_real.cpp \
 	box/systemsource_real.cpp \
 	box/tunersource_real.cpp \
 	box/inputdevice_real.cpp \
 	box/screenshotsource_real.cpp \
+	box/hbbtvmedia_real.cpp \
 	box/displaypicture.cpp \
 	box/logosource_real.cpp \
 	box/pluginsource_real.cpp \
@@ -88,6 +86,7 @@ libcoreapi_a_SOURCES = \
 	archive.cpp \
 	library.cpp \
 	playback.cpp \
+	hbbtv.cpp \
 	osd.cpp \
 	settings/settings.cpp \
 	settings/apply.cpp \
@@ -157,10 +156,12 @@ libcoreapi_a_SOURCES = \
 	daemons.cpp \
 	update.cpp \
 	base/eventbus.cpp \
-	base/messagebridge.cpp
+	base/messagebridge.cpp \
+	base/picturestart.cpp
 
 noinst_HEADERS = \
 	base/errors.h \
+	base/editgate.h \
 	base/result.h \
 	base/types.h \
 	base/version.h \
@@ -231,7 +232,9 @@ noinst_HEADERS = \
 	daemons.h \
 	update.h \
 	base/eventbus.h \
-	base/messagebridge.h
+	base/messagebridge.h \
+	base/picturepolicy.h \
+	base/picturestart.h
 
 EXTRA_DIST = check-layering.sh
 
@@ -243,7 +246,8 @@ check-layering:
 # A textual check cannot see a consumer header reached through a permitted one,
 # so the recorded dependencies are checked too. They are only complete once the
 # objects are built, hence the prerequisite. A dependency file the build has
-# never written holds one comment line, which reads the same as a clean answer,
+# never written is empty or holds one dummy comment line, depending on the
+# automake that generated the Makefile. Either reads the same as a clean answer,
 # so an object standing beside one of those is refused first.
 #
 # Two spellings of one path, because how a dependency is written down is the
@@ -251,13 +255,24 @@ check-layering:
 # tree and records an absolute path, and a build made inside the tree records
 # ../httpd/json.h for the same header. Reading only the first of them would
 # leave the rule holding for the way this is built today and for no other.
+if AMDEP
 all-local: check-layering $(LIBRARIES)
 	@blind=; for o in *.$(OBJEXT) base/*.$(OBJEXT) box/*.$(OBJEXT) settings/*.$(OBJEXT); do \
 		test -f "$$o" || continue; \
 		p=`dirname "$$o"`/$(DEPDIR)/`basename "$${o%.$(OBJEXT)}"`.Po; \
-		if test ! -f "$$p" || grep -q '^# dummy$$' "$$p"; then blind="$$blind $$o"; fi; \
+		if test ! -s "$$p" || grep -q '^# *dummy$$' "$$p"; then blind="$$blind $$o"; fi; \
 	done; \
 	test -z "$$blind" || { echo "coreapi objects whose dependencies were never recorded:$$blind" >&2; \
 		echo "the check below reads nothing for them, build them again" >&2; exit 1; }
-	@bad=`cat $(DEPDIR)/*.Po base/$(DEPDIR)/*.Po box/$(DEPDIR)/*.Po settings/$(DEPDIR)/*.Po 2>/dev/null | tr ' ' '\n' | grep -E '(^|/)\.\./(gui|nhttpd|httpd)/|/src/(gui|nhttpd|httpd)/|/lua[^/]*\.h' || true`; \
+	@bad=`cat $(DEPDIR)/*.Po base/$(DEPDIR)/*.Po box/$(DEPDIR)/*.Po settings/$(DEPDIR)/*.Po 2>/dev/null | tr ' ' '\n' | grep -E '(^|/)\.\./(gui|httpd)/|/src/(gui|httpd)/|/lua[^/]*\.h' || true`; \
 	test -z "$$bad" || { echo "coreapi pulls a consumer header transitively:" >&2; echo "$$bad" >&2; exit 1; }
+else
+# Configured with --disable-dependency-tracking, the usual choice of a build
+# that compiles the tree once, such as a package build, no object records its
+# dependencies, and configure writes no dependency file either. There is then
+# nothing for the rule above to read, and refusing every object would make such
+# a build impossible. The textual check still runs, and the build says that the
+# other one did not.
+all-local: check-layering
+	@echo "coreapi: dependency tracking is disabled, the recorded dependencies are not checked"
+endif

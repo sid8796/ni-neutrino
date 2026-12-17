@@ -41,6 +41,8 @@
 #include "coreapi/archive.h"
 #include "coreapi/daemons.h"
 #include "coreapi/base/errors.h"
+#include "coreapi/base/editgate.h"
+#include "coreapi/channels.h"
 #include "coreapi/netfs.h"
 #include "coreapi/osd.h"
 #include "coreapi/base/schema.h"
@@ -58,7 +60,9 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <limits>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <fcntl.h>
@@ -1017,9 +1021,9 @@ TEST_CASE("every route that changes something asks for more than a read", "[writ
 	// A walk that found nothing would pass this whatever the tables held, and a
 	// route added at a level below a write has to move this number by hand.
 #ifdef ENABLE_MCP
-	REQUIRE(changing == 59);
+	REQUIRE(changing == 65);
 #else
-	REQUIRE(changing == 51);
+	REQUIRE(changing == 57);
 #endif
 }
 
@@ -1057,6 +1061,36 @@ TEST_CASE("a write asking for the box's own credential is refused a write", "[wr
 
 	// And a write is enough for the routes that ask for one.
 	REQUIRE(send(Post, "/api/v1/zap", "{\"channel_id\":\"2b66\"}", AuthLevel::Write, "127.0.0.1").code == 202);
+}
+
+TEST_CASE("a plugin start while one runs is refused, and the list says one runs", "[write]")
+{
+	// The box drops a start that comes while a plugin it started has not
+	// returned; the route says so rather than accept what will not happen.
+	ShippedRoutes shipped;
+	BoxFixture box;
+	FakePluginSource plugins;
+	InstalledPluginSource installed_plugins(&plugins);
+	plugins.add("tuxtxt", "Teletext");
+
+	Reply free_list = authedGet("/api/v1/plugins");
+	REQUIRE(free_list.code == 200);
+	REQUIRE(free_list.body.find("\"running\":false") != std::string::npos);
+	REQUIRE(authedPost("/api/v1/plugins/tuxtxt/start", "{}").code == 202);
+	REQUIRE(box.events.sent.size() == 1u);
+
+	plugins.running = true;
+	Reply busy_list = authedGet("/api/v1/plugins");
+	REQUIRE(busy_list.body.find("\"running\":true") != std::string::npos);
+	Reply refused = authedPost("/api/v1/plugins/tuxtxt/start", "{}");
+	REQUIRE(refused.code == 409);
+	REQUIRE(refused.body.find("/errors/plugin-running") != std::string::npos);
+	REQUIRE(box.events.sent.size() == 1u);
+
+	// returned: free again
+	plugins.running = false;
+	REQUIRE(authedPost("/api/v1/plugins/tuxtxt/start", "{}").code == 202);
+	REQUIRE(box.events.sent.size() == 2u);
 }
 
 TEST_CASE("a state change answers accepted and not done", "[write]")
@@ -1149,6 +1183,26 @@ TEST_CASE("a zap or a mode change in standby is refused unless it may switch the
 	delete[] (unsigned char *) box.commands.posted[0].second;
 }
 
+TEST_CASE("a zap or a mode change while a plugin holds the screen is refused and posts nothing", "[write]")
+{
+	ShippedRoutes shipped;
+	BoxFixture box;
+	box.channels.mode = NeutrinoModes::mode_tv;
+	FakePluginSource plugins;
+	plugins.running = true;
+	InstalledPluginSource installed_plugins(&plugins);
+
+	const Reply zap = authedPost("/api/v1/zap", "{\"channel_id\":\"2b66\",\"wake\":true,\"stop_playback\":true}");
+	REQUIRE(zap.code == 409);
+	REQUIRE(zap.body.find("/errors/plugin-running") != std::string::npos);
+
+	const Reply mode = authedPost("/api/v1/mode", "{\"mode\":\"radio\",\"wake\":true}");
+	REQUIRE(mode.code == 409);
+	REQUIRE(mode.body.find("/errors/plugin-running") != std::string::npos);
+
+	REQUIRE(box.commands.posted.empty());
+}
+
 TEST_CASE("wake is read as a yes or a no", "[write]")
 {
 	ShippedRoutes shipped;
@@ -1187,7 +1241,7 @@ TEST_CASE("a zap while a file plays is refused unless it may end the playback", 
 	const Reply bad = authedPost("/api/v1/zap", "{\"channel_id\":\"2b66\",\"stop_playback\":\"please\"}");
 	const size_t before = box.commands.posted.size();
 	const Reply yes = authedPost("/api/v1/zap", "{\"channel_id\":\"2b66\",\"stop_playback\":true}");
-	// A mode change leaves the movie player playing, so it asks nothing.
+	// A mode change has no leave: the player's loop would take it under the player.
 	const Reply mode = authedPost("/api/v1/mode", "{\"mode\":\"tv\"}");
 	coreapi::archive::notePlaying(std::string());
 
@@ -1197,8 +1251,9 @@ TEST_CASE("a zap while a file plays is refused unless it may end the playback", 
 	REQUIRE(bad.code == 400);
 	REQUIRE(before == 0);
 	REQUIRE(yes.code == 202);
-	REQUIRE(mode.code == 202);
-	REQUIRE(box.commands.posted.size() == 2);
+	REQUIRE(mode.code == 409);
+	REQUIRE(mode.body.find("/errors/playback-running") != std::string::npos);
+	REQUIRE(box.commands.posted.size() == 1);
 	REQUIRE(box.commands.posted[0].first == NeutrinoMessages::ZAPTO);
 	delete[] (unsigned char *) box.commands.posted[0].second;
 }
@@ -1952,6 +2007,78 @@ TEST_CASE("a change of the start alone moves the announce time with it", "[write
 	CHECK(filedAnnounce(box, 0) == start + 600 - 60);
 }
 
+TEST_CASE("an announce time the daemon holds that cannot move with the start gives way to the lead", "[write]")
+{
+	/* The route bounds the start it is sent, so the far ends of a time_t can
+	   only be in what the daemon holds, which the older interfaces fill from
+	   anywhere. Moving the start then shifts an announce time that does not
+	   fit, and the move is checked rather than left to wrap: it gives the
+	   announce time up and the layer below fills in the default lead. */
+	ShippedRoutes shipped;
+	BoxFixture box;
+
+	const time_t start = box.timers.clock + 3600;
+	char body[200];
+	std::snprintf(body, sizeof(body),
+		"{\"kind\":\"zapto\",\"channel_id\":\"2b66\",\"start\":%lld,\"announce\":%lld,\"repeat\":1}",
+		(long long) start, (long long) (start - 300));
+	REQUIRE(authedPost("/api/v1/timers", body).code == 201);
+	REQUIRE(filedAnnounce(box, 0) == start - 300);
+
+	// An announce time at the top of the range, moved later.
+	box.timers.timers[0].announce = std::numeric_limits<time_t>::max() - 10;
+	std::snprintf(body, sizeof(body), "{\"start\":%lld}", (long long) (start + 60));
+	REQUIRE(authedPatch("/api/v1/timers/1", body).code == 200);
+	CHECK(filedAnnounce(box, 0) == start + 60 - 60);
+
+	/* A start at the bottom of it and an announce time at the top, which is
+	   where wrapping gives an answer that looks like one: the two moves wrap
+	   in opposite directions and leave an announce time six seconds before
+	   the new start, a lead nobody set. */
+	box.timers.timers[0].start = std::numeric_limits<time_t>::min();
+	box.timers.timers[0].announce = std::numeric_limits<time_t>::max() - 5;
+	std::snprintf(body, sizeof(body), "{\"start\":%lld}", (long long) (start + 120));
+	REQUIRE(authedPatch("/api/v1/timers/1", body).code == 200);
+	CHECK(filedAnnounce(box, 0) == start + 120 - 60);
+}
+
+TEST_CASE("a timer time outside the clock of the box is refused and nothing is stored", "[write]")
+{
+	/* The box's clock ends at 2038-01-19 03:14:07 UTC and the far ends of a
+	   wider time_t are what its own timer list cannot write out, so a start,
+	   an end and a guide start are taken from nought to that second. */
+	ShippedRoutes shipped;
+	BoxFixture box;
+
+	const Reply late = authedPost("/api/v1/timers",
+		"{\"kind\":\"zapto\",\"channel_id\":\"2b66\",\"start\":2147483648}");
+	REQUIRE(late.code == 400);
+	REQUIRE(late.body.find("out-of-range") != std::string::npos);
+	REQUIRE(late.body.find("start") != std::string::npos);
+	REQUIRE(authedPost("/api/v1/timers",
+		"{\"kind\":\"zapto\",\"channel_id\":\"2b66\",\"start\":-1,\"repeat\":1}").code == 400);
+	REQUIRE(authedPost("/api/v1/timers",
+		"{\"kind\":\"record\",\"channel_id\":\"2b66\",\"start\":2147483000,\"stop\":2147483648}").code == 400);
+	const Reply guide = authedPost("/api/v1/timers",
+		"{\"kind\":\"zapto\",\"channel_id\":\"2b66\",\"start\":2147483000,\"epg_start\":-1}");
+	REQUIRE(guide.code == 400);
+	REQUIRE(guide.body.find("epg_start") != std::string::npos);
+	REQUIRE(box.timers.timers.empty());
+
+	// The last second is still in, so the bound is the clock's and not one
+	// below it.
+	REQUIRE(authedPost("/api/v1/timers",
+		"{\"kind\":\"zapto\",\"channel_id\":\"2b66\",\"start\":2147483647}").code == 201);
+	REQUIRE(box.timers.timers.size() == 1);
+
+	// A correction is held to the same bounds and changes nothing.
+	const time_t filed = box.timers.timers[0].start;
+	REQUIRE(authedPatch("/api/v1/timers/1", "{\"start\":2147483648}").code == 400);
+	REQUIRE(authedPatch("/api/v1/timers/1", "{\"stop\":-1}").code == 400);
+	REQUIRE(box.timers.timers[0].start == filed);
+	REQUIRE(box.timers.modifications == 0);
+}
+
 TEST_CASE("a timer of a kind the box does not make is refused by name", "[write]")
 {
 	ShippedRoutes shipped;
@@ -2054,6 +2181,33 @@ TEST_CASE("an OSD message over the ceiling is refused before the box sees it", "
 	const Reply nothing = authedPost("/api/v1/osd/message", "{\"text\":\"\"}");
 	REQUIRE(nothing.code == 400);
 	REQUIRE(nothing.body.find("missing-parameter") != std::string::npos);
+}
+
+TEST_CASE("a second OSD message is refused while the first is on the screen", "[write]")
+{
+	ShippedRoutes shipped;
+	BoxFixture box;
+
+	REQUIRE(authedPost("/api/v1/osd/message", "{\"text\":\"eins\"}").code == 202);
+	const Reply second = authedPost("/api/v1/osd/message", "{\"text\":\"zwei\",\"kind\":\"box\"}");
+	REQUIRE(second.code == 409);
+	REQUIRE(second.body.find("message-on-screen") != std::string::npos);
+	REQUIRE(box.events.sent.size() == 1);
+
+	// The loop that draws the screen reports the first one gone.
+	coreapi::osd::messageGone(readMessage(box.events.sent[0].body).id);
+	REQUIRE(authedPost("/api/v1/osd/message", "{\"text\":\"zwei\",\"kind\":\"box\"}").code == 202);
+	REQUIRE(box.events.sent.size() == 2);
+}
+
+// A body names kind on purpose, so an empty one is out of the set and not the hint it would be left out.
+TEST_CASE("an OSD message with an empty kind is refused", "[write]")
+{
+	ShippedRoutes shipped;
+	BoxFixture box;
+
+	REQUIRE(authedPost("/api/v1/osd/message", "{\"text\":\"x\",\"kind\":\"\"}").code == 400);
+	REQUIRE(box.events.sent.empty());
 }
 
 TEST_CASE("the volume is answered and refused by the same numbers", "[write]")
@@ -2965,6 +3119,93 @@ TEST_CASE("an empty list empties that half and a body carrying no list does not"
 	// And the channel it held is still on the box, because taking a channel
 	// out of a bouquet is not taking it off the box.
 	REQUIRE(authedGet("/api/v1/channels/" + hexOf(kChannel)).code == 200);
+}
+
+namespace
+{
+
+// Asked from a thread of its own, the change running on the case's.
+bool bouquetsLockHeld()
+{
+	bool taken = false;
+	std::thread asker([&taken]() { taken = coreapi::channels::internal::bouquetsLockTaken(); });
+	asker.join();
+	return taken;
+}
+
+unsigned membersRead = 0;
+unsigned membersReadHeld = 0;
+bool bouquetsHeldAtAwait = false;
+bool bouquetsHeldAtReload = false;
+
+void noteBouquetsAtRead()
+{
+	++membersRead;
+	membersReadHeld += bouquetsLockHeld() ? 1 : 0;
+}
+
+void noteBouquetsAtAwait()
+{
+	bouquetsHeldAtAwait = bouquetsLockHeld();
+}
+
+void noteBouquetsAtReload()
+{
+	bouquetsHeldAtReload = bouquetsLockHeld();
+}
+
+} // namespace
+
+TEST_CASE("a bouquet's channels are written and read back under one lock", "[write]")
+{
+	ShippedRoutes shipped;
+	BoxFixture box;
+	giveBouquets(box.channels);
+	box.channels.bouquet_members[1].push_back(box.channels.channels[0]);
+	box.channels.bouquet_members[2].push_back(box.channels.channels[0]);
+	REQUIRE_FALSE(bouquetsLockHeld());
+
+	/* The bouquet is found by position and read back after the write: a change
+	   between the two could land on another bouquet or be read back as this one.
+	   Every reading and the wait after the save run with the lock held. */
+	membersRead = 0;
+	membersReadHeld = 0;
+	bouquetsHeldAtAwait = false;
+	box.channels.on_members = &noteBouquetsAtRead;
+	box.channels.on_await = &noteBouquetsAtAwait;
+	const Reply emptied = authedPut("/api/v1/bouquets/Erstes/channels?mode=tv", "[]");
+	box.channels.on_members = NULL;
+	box.channels.on_await = NULL;
+	REQUIRE(emptied.code == 204);
+	REQUIRE(membersRead >= 1);
+	REQUIRE(membersReadHeld == membersRead);
+	REQUIRE(bouquetsHeldAtAwait);
+	REQUIRE_FALSE(bouquetsLockHeld());
+
+	// A delete holds it through its write as well, and gives it back.
+	bouquetsHeldAtAwait = false;
+	box.channels.on_await = &noteBouquetsAtAwait;
+	const Reply gone = authedDelete("/api/v1/bouquets/Zweites");
+	box.channels.on_await = NULL;
+	REQUIRE(gone.code == 204);
+	REQUIRE(bouquetsHeldAtAwait);
+	REQUIRE_FALSE(bouquetsLockHeld());
+}
+
+TEST_CASE("a reading of the channel lists holds the bouquet lock", "[write]")
+{
+	/* It changes the bouquets under the check of a change as much as a write does:
+	   the box reads its lists again. */
+	ShippedRoutes shipped;
+	BoxFixture box;
+	REQUIRE_FALSE(bouquetsLockHeld());
+
+	bouquetsHeldAtReload = false;
+	box.channels.on_reload = &noteBouquetsAtReload;
+	REQUIRE(authedPost("/api/v1/channels/reload", "").code == 202);
+	box.channels.on_reload = NULL;
+	REQUIRE(bouquetsHeldAtReload);
+	REQUIRE_FALSE(bouquetsLockHeld());
 }
 
 TEST_CASE("a bouquet at the end of the list is not moved past it", "[write]")
@@ -4086,4 +4327,214 @@ TEST_CASE("a write of one key is refused with the code its value earns", "[write
 		CHECK(r.code == ps[i].code);
 		CHECK(parsed(r.body)["type"].asString() == std::string("/errors/") + ps[i].type);
 	}
+}
+
+TEST_CASE("a mode change while the movie player plays is refused and posts nothing", "[write][refusals]")
+{
+	ShippedRoutes shipped;
+	BoxFixture box;
+	box.channels.mode = NeutrinoModes::mode_ts;
+
+	/* A recording, a file or a stream, and the time shift played back: the player's
+	   loop would take the change and switch the mode under the player. */
+	coreapi::archive::notePlaying("/media/hdd/movie/one.ts");
+	const Reply file = authedPost("/api/v1/mode", "{\"mode\":\"radio\"}");
+	coreapi::archive::notePlaying("/media/hdd/timeshift/shift.ts", true);
+	const Reply shift = authedPost("/api/v1/mode", "{\"mode\":\"radio\",\"wake\":true}");
+	coreapi::archive::notePlaying(std::string());
+
+	REQUIRE(file.code == 409);
+	REQUIRE(file.body.find("/errors/playback-running") != std::string::npos);
+	REQUIRE(file.body.find("a recording, a file or a stream") != std::string::npos);
+	REQUIRE(shift.code == 409);
+	REQUIRE(shift.body.find("/errors/playback-running") != std::string::npos);
+	REQUIRE(shift.body.find("time shift") != std::string::npos);
+	REQUIRE(box.commands.posted.empty());
+
+	// A web channel plays in the other player, under the main loop, which changes the mode.
+	box.channels.mode = NeutrinoModes::mode_webtv;
+	REQUIRE(authedPost("/api/v1/mode", "{\"mode\":\"radio\"}").code == 202);
+	// Nothing plays in standby, so a change that may wake the box goes through.
+	box.channels.mode = NeutrinoModes::mode_standby;
+	REQUIRE(authedPost("/api/v1/mode", "{\"mode\":\"tv\",\"wake\":true}").code == 202);
+	REQUIRE(box.commands.posted.size() == 2);
+}
+
+TEST_CASE("a time shift is refused where the box would start none", "[write][refusals]")
+{
+	ShippedRoutes shipped;
+	BoxFixture box;
+	FakeRecordingSource recordings;
+	InstalledRecordingSource installed_recordings(&recordings);
+
+	box.channels.mode = NeutrinoModes::mode_standby;
+	const Reply standby = authedPost("/api/v1/recordings/timeshift", "");
+	box.channels.mode = NeutrinoModes::mode_ts;
+	coreapi::archive::notePlaying("/media/hdd/movie/one.ts");
+	const Reply file = authedPost("/api/v1/recordings/timeshift", "");
+	coreapi::archive::notePlaying(std::string());
+	box.channels.mode = NeutrinoModes::mode_audio;
+	const Reply audio = authedPost("/api/v1/recordings/timeshift", "");
+	box.channels.mode_status = coreapi::Status::NotFound;
+	const Reply starting = authedPost("/api/v1/recordings/timeshift", "");
+	box.channels.mode_status = coreapi::Status::Ok;
+
+	REQUIRE(standby.code == 409);
+	REQUIRE(standby.body.find("/errors/box-in-standby") != std::string::npos);
+	REQUIRE(file.code == 409);
+	REQUIRE(file.body.find("/errors/playback-running") != std::string::npos);
+	REQUIRE(audio.code == 409);
+	REQUIRE(audio.body.find("/errors/no-running-channel") != std::string::npos);
+	REQUIRE(starting.code == 409);
+	REQUIRE(starting.body.find("/errors/mode-unavailable") != std::string::npos);
+	REQUIRE(box.events.sent.empty());
+
+	// A channel, and a web channel, which the loop shifts without a player.
+	box.channels.mode = NeutrinoModes::mode_tv;
+	REQUIRE(authedPost("/api/v1/recordings/timeshift", "").code == 202);
+	box.channels.mode = NeutrinoModes::mode_webradio;
+	REQUIRE(authedPost("/api/v1/recordings/timeshift", "").code == 202);
+	REQUIRE(box.events.sent.size() == 2);
+	REQUIRE(box.events.sent[0].id == (unsigned) NeutrinoMessages::EVT_START_TIMESHIFT);
+	REQUIRE(box.events.sent[1].id == (unsigned) NeutrinoMessages::EVT_START_TIMESHIFT);
+}
+
+// Ending a shift where none is kept is refused, as the route states.
+TEST_CASE("ending a time shift where none is kept is refused", "[write][refusals]")
+{
+	ShippedRoutes shipped;
+	BoxFixture box;
+	FakeRecordingSource recordings;
+	InstalledRecordingSource installed_recordings(&recordings);
+
+	const Reply none = authedDelete("/api/v1/recordings/timeshift");
+	REQUIRE(none.code == 404);
+	REQUIRE(none.body.find("/errors/no-timeshift") != std::string::npos);
+	REQUIRE(box.events.sent.empty());
+}
+
+TEST_CASE("every bouquet route is refused while the box edits its bouquets, and changes nothing",
+          "[write][editgate]")
+{
+	ShippedRoutes shipped;
+	BoxFixture box;
+	giveBouquets(box.channels);
+	coreapi::editgate::BoxEdit edit;
+	REQUIRE(edit.take());
+
+	const Reply answers[] = {
+		authedPost("/api/v1/bouquets", "{\"name\":\"Neu\"}"),
+		authedDelete("/api/v1/bouquets/Erstes"),
+		authedPut("/api/v1/bouquets/Erstes/name", "{\"name\":\"Anders\"}"),
+		authedPut("/api/v1/bouquets/Zweites/position", "{\"direction\":\"up\"}"),
+		authedPut("/api/v1/bouquets/Erstes/hidden", "{\"on\":true}"),
+		authedPut("/api/v1/bouquets/Erstes/locked", "{\"on\":true}"),
+		authedPut("/api/v1/bouquets/Erstes/channels?mode=tv", "[\"2b66\"]"),
+		authedPost("/api/v1/channels/reload", "{}"),
+	};
+	for (size_t i = 0; i < sizeof(answers) / sizeof(answers[0]); ++i)
+	{
+		INFO(i);
+		REQUIRE(answers[i].code == 409);
+		REQUIRE(answers[i].body.find("bouquets-edited-at-box") != std::string::npos);
+	}
+	REQUIRE(box.channels.bouquets.size() == 2u);
+	REQUIRE(box.channels.bouquets[0].name == "Erstes");
+	REQUIRE(box.channels.saves == 0u);
+	REQUIRE(box.channels.reinits == 0u);
+
+	edit.giveBack();
+	REQUIRE(authedPut("/api/v1/bouquets/Erstes/name", "{\"name\":\"Anders\"}").code == 204);
+}
+
+TEST_CASE("standby and the power routes are refused while a plugin runs and go through once it returns", "[write]")
+{
+	ShippedRoutes shipped;
+	BoxFixture box;
+	box.channels.mode = NeutrinoModes::mode_tv;
+	FakePluginSource plugins;
+	plugins.running = true;
+	InstalledPluginSource installed_plugins(&plugins);
+
+	const char *power[] = { "/api/v1/system/reboot", "/api/v1/system/shutdown", "/api/v1/system/restart" };
+	const Reply standby = authedPost("/api/v1/system/standby", "{\"on\":true}");
+	CHECK(standby.code == 409);
+	CHECK(standby.body.find("/errors/plugin-running") != std::string::npos);
+	for (size_t i = 0; i < sizeof(power) / sizeof(power[0]); ++i)
+	{
+		INFO(power[i]);
+		const Reply r = authedPost(power[i], "");
+		CHECK(r.code == 409);
+		CHECK(r.body.find("/errors/plugin-running") != std::string::npos);
+	}
+	CHECK(box.events.sent.empty());
+
+	// Waking is not held up: a timer may run a script while the box sleeps.
+	box.channels.mode = NeutrinoModes::mode_standby;
+	CHECK(authedPost("/api/v1/system/standby", "{\"on\":false}").code == 202);
+	CHECK(box.events.sent.size() == 1u);
+
+	plugins.running = false;
+	box.channels.mode = NeutrinoModes::mode_tv;
+	CHECK(authedPost("/api/v1/system/standby", "{\"on\":true}").code == 202);
+	for (size_t i = 0; i < sizeof(power) / sizeof(power[0]); ++i)
+		CHECK(authedPost(power[i], "").code == 202);
+	CHECK(box.events.sent.size() == 5u);
+}
+
+TEST_CASE("a time shift is refused while a plugin runs", "[write][recordings]")
+{
+	ShippedRoutes shipped;
+	BoxFixture box;
+	box.channels.mode = NeutrinoModes::mode_tv;
+	box.channels.current.id = kChannel;
+	FakeRecordingSource recordings;
+	InstalledRecordingSource installed_recordings(&recordings);
+	FakePluginSource plugins;
+	plugins.running = true;
+	InstalledPluginSource installed_plugins(&plugins);
+
+	// No shift to end is answered as before.
+	const Reply none = authedDelete("/api/v1/recordings/timeshift");
+	CHECK(none.code == 404);
+	CHECK(none.body.find("/errors/no-timeshift") != std::string::npos);
+
+	const Reply start = authedPost("/api/v1/recordings/timeshift", "");
+	CHECK(start.code == 409);
+	CHECK(start.body.find("/errors/plugin-running") != std::string::npos);
+
+	// A shift already kept is answered as before; ending it is refused.
+	coreapi::RecordingInfo shift;
+	shift.id = 7;
+	shift.channel_id = kChannel;
+	shift.timeshift = true;
+	recordings.recordings.push_back(shift);
+	const Reply second = authedPost("/api/v1/recordings/timeshift", "");
+	CHECK(second.code == 409);
+	CHECK(second.body.find("timeshift-running") != std::string::npos);
+	const Reply stop = authedDelete("/api/v1/recordings/timeshift");
+	CHECK(stop.code == 409);
+	CHECK(stop.body.find("/errors/plugin-running") != std::string::npos);
+	CHECK(box.events.sent.empty());
+
+	plugins.running = false;
+	CHECK(authedDelete("/api/v1/recordings/timeshift").code == 202);
+	recordings.recordings.clear();
+	CHECK(authedPost("/api/v1/recordings/timeshift", "").code == 202);
+	CHECK(box.events.sent.size() == 2u);
+}
+
+TEST_CASE("volume, mute and a message are still queued while a plugin runs", "[write]")
+{
+	ShippedRoutes shipped;
+	BoxFixture box;
+	box.channels.mode = NeutrinoModes::mode_tv;
+	FakePluginSource plugins;
+	plugins.running = true;
+	InstalledPluginSource installed_plugins(&plugins);
+
+	CHECK(authedPut("/api/v1/osd/volume", "{\"percent\":40}").code == 202);
+	CHECK(authedPut("/api/v1/osd/mute", "{\"on\":true}").code == 202);
+	CHECK(authedPost("/api/v1/osd/message", "{\"text\":\"hallo\"}").code == 202);
+	CHECK(box.events.sent.size() == 3u);
 }

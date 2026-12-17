@@ -46,9 +46,9 @@ coreapi/test_system.cpp	0
 coreapi/test_timers.cpp	0
 coreapi/test_tuner.cpp	0
 driver/test_postmsg.cpp	0
+driver/test_streamformat.cpp	0
 driver/test_tsaudiotype.cpp	0
 httpd/compat/test_compat_hook.cpp	0
-httpd/compat/test_compat_legacyconfig.cpp	0
 httpd/compat/test_compat_levels.cpp	0
 httpd/compat/test_compat_mount.cpp	2000
 httpd/compat/test_compat_query.cpp	0
@@ -115,6 +115,7 @@ httpd/test_webconfig.cpp	1000
 httpd/test_webtv.cpp	4000
 httpd/test_xmltv.cpp	0
 lib/connection/test_basicclient.cpp	2000
+lib/libupnpclient/test_upnpclient.cpp	20000
 lib/timerdclient/test_timerdannounce.cpp	0
 support/test_counts.cpp	0
 support/test_httpclient.cpp	0

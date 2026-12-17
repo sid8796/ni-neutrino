@@ -371,6 +371,7 @@ int CPersonalizeGui::exec(CMenuTarget* parent, const string & actionKey)
 	bool is_pin_protected = g_settings.personalize[SNeutrinoSettings::P_MAIN_PINSTATUS];
 
 	if (is_pin_protected || hasPinItems()) {
+		setTitle(LOCALE_PERSONALIZE_PINCODE); //from CPINProtection
 		setHint(LOCALE_PERSONALIZE_PINHINT); //from CPINProtection
 		is_pin_protected = true;
 		if (check())
@@ -455,8 +456,8 @@ int CPersonalizeGui::ShowPersonalizationMenu()
 	int res = pMenu->exec(NULL, "");
 	if (show_pluginmenu) {
 		// Only the plugins whose type was changed in this menu are rewritten, so a change made elsewhere stays.
-		static const char *const kKeys[] = { "plugins_disabled", "plugins_game", "plugins_tool", "plugins_script", "plugins_lua", "plugins_python" };
-		static const int kTypes[] = { CPlugins::P_TYPE_DISABLED, CPlugins::P_TYPE_GAME, CPlugins::P_TYPE_TOOL, CPlugins::P_TYPE_SCRIPT, CPlugins::P_TYPE_LUA, CPlugins::P_TYPE_PYTHON };
+		static const char *const kKeys[] = { "plugins_disabled", "plugins_game", "plugins_tool", "plugins_shell", "plugins_lua", "plugins_python" };
+		static const int kTypes[] = { CPlugins::P_TYPE_DISABLED, CPlugins::P_TYPE_GAME, CPlugins::P_TYPE_TOOL, CPlugins::P_TYPE_SHELL, CPlugins::P_TYPE_LUA, CPlugins::P_TYPE_PYTHON };
 		static const size_t kListCount = sizeof(kKeys) / sizeof(kKeys[0]);
 		std::vector<std::string> lists[kListCount];
 		bool changed[kListCount] = { false, false, false, false, false, false };
@@ -570,9 +571,9 @@ void CPersonalizeGui::ShowUserMenu()
 	oc = addSetting(pluginSelectionMenu, "personalize_usermenu_plugin_type_tools");
 	if (oc)
 		oc->setHint(NEUTRINO_ICON_HINT_PERSONALIZE, LOCALE_MENU_HINT_PLUGIN_TYPE_TOOLS);
-	oc = addSetting(pluginSelectionMenu, "personalize_usermenu_plugin_type_scripts");
+	oc = addSetting(pluginSelectionMenu, "personalize_usermenu_plugin_type_shell");
 	if (oc)
-		oc->setHint(NEUTRINO_ICON_HINT_PERSONALIZE, LOCALE_MENU_HINT_PLUGIN_TYPE_SCRIPTS);
+		oc->setHint(NEUTRINO_ICON_HINT_PERSONALIZE, LOCALE_MENU_HINT_PLUGIN_TYPE_SHELL);
 	oc = addSetting(pluginSelectionMenu, "personalize_usermenu_plugin_type_lua");
 	if (oc)
 		oc->setHint(NEUTRINO_ICON_HINT_PERSONALIZE, LOCALE_MENU_HINT_PLUGIN_TYPE_LUA);
@@ -605,7 +606,7 @@ const CMenuOptionChooser::keyval PERSONALIZE_PLUGINTYPE_OPTIONS[PERSONALIZE_PLUG
 	{ CPlugins::P_TYPE_DISABLED, LOCALE_PLUGINTYPE_DISABLED },
 	{ CPlugins::P_TYPE_GAME, LOCALE_PLUGINTYPE_GAME },
 	{ CPlugins::P_TYPE_TOOL, LOCALE_PLUGINTYPE_TOOL },
-	{ CPlugins::P_TYPE_SCRIPT, LOCALE_PLUGINTYPE_SCRIPT },
+	{ CPlugins::P_TYPE_SHELL, LOCALE_PLUGINTYPE_SHELL },
 	{ CPlugins::P_TYPE_LUA, LOCALE_PLUGINTYPE_LUA },
 	{ CPlugins::P_TYPE_PYTHON, LOCALE_PLUGINTYPE_PYTHON }
 };
@@ -1034,9 +1035,11 @@ void CPersonalizeGui::addPersonalizedItems()
 				}
 
 				//convert item to locked forwarder and use generated pin mode for usage as ask parameter
-				v_item[i].menuItem = new CLockedMenuForwarder(fw->getTextLocale(),
+				CLockedMenuForwarder *locked = new CLockedMenuForwarder(fw->getTextLocale(),
 						g_settings.personalize_pincode,
 						use_pin, fw->active, NULL, fw->getTarget(), fw->getActionKey(), d_key, NULL, lock_icon);
+				locked->setTitle(LOCALE_PERSONALIZE_PINCODE);
+				v_item[i].menuItem = locked;
 				v_item[i].menuItem->hintIcon = fw->hintIcon;
 				v_item[i].menuItem->hint = fw->hint;
 

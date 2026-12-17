@@ -19,14 +19,17 @@
  */
 
 #include "coreapi/base/deps.h"
+#include "coreapi/base/editgate.h"
 
 #include "coreapi/bouquetorder.h"
 #include "channelstreams_internal.h"
 
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
 #include <time.h>
+#include <unistd.h>
 
 #include <connection/basicclient.h>
 #include <eitd/sectionsd.h>
@@ -46,6 +49,9 @@ namespace coreapi
 
 namespace
 {
+
+// How long one question of settleCommands waits for its answer.
+const unsigned SETTLE_QUESTION_MS = 2000;
 
 void fill(CZapitChannel &src, ChannelInfo &dst)
 {
@@ -120,12 +126,24 @@ class RealChannelSource : public ChannelSource
 
 		Status findChannel(ChannelId id, ChannelInfo &out) const
 		{
-			// The empty name has to be typed, or an empty literal would pick
-			// the webtv constructor, which leaves the object unbuilt.
-			CZapitChannel ch(std::string(), 0, 0, 0, 0);
-			if (!CServiceManager::getInstance()->CopyChannel((t_channel_id) id, ch))
+			CServiceManager *manager = CServiceManager::getInstance();
+			if (manager == NULL)
+				return Status::Internal;
+
+			/* The channel where it sits, under the channel lock, and only the
+			   fields fill reads, the same as the listing above. Not
+			   CopyChannel: a whole copy also reads the current and next event
+			   texts, which the channel list on the screen rewrites on every
+			   paint without this lock, and which this answer does not
+			   carry. */
+			CServiceManager::ChannelGuard guard;
+			tallchans *all = manager->GetAllChannels();
+			if (all == NULL)
+				return Status::Internal;
+			tallchans_iterator it = all->find((t_channel_id) id);
+			if (it == all->end())
 				return Status::NotFound;
-			fill(ch, out);
+			fill(it->second, out);
 			return Status::Ok;
 		}
 
@@ -161,10 +179,12 @@ class RealChannelSource : public ChannelSource
 			if (manager == NULL)
 				return Status::Internal;
 
-			/* The channel where it sits and not a copy of it: a copied channel
-			   carries no pids, no table and no track list at all. The same
-			   lookup the running channel is read through, which also reaches
-			   the subservices a copy could not find. */
+			/* The channel where it sits and not a copy of it: a copy carries
+			   the pids but neither the table nor the track list
+			   (CZapitChannel::owned_t), and the table is what says whether the
+			   streams are known. The same lookup the running channel is read
+			   through, which also reaches the NVOD subservices that
+			   findChannel's lookup in the channel map does not. */
 			CServiceManager::ChannelGuard guard;
 			CZapitChannel *ch = manager->FindChannel((t_channel_id) id);
 			if (!ch)
@@ -278,9 +298,22 @@ class RealChannelSource : public ChannelSource
 
 			/* Written out ahead of the reading, which is what makes what the
 			   box is holding win over what is on the disc. Left out, the file
-			   wins, and that is the other half of what the caller asked for. */
+			   wins, and that is the other half of what the caller asked for.
+
+			   Under the channel lock, because the writing walks the channel map
+			   and takes no lock of its own, while the channel stack erases a
+			   channel the last bouquet holding it let go of, a reload already
+			   under way empties the map and the service table monitor adds to
+			   it, each under this lock. Given back before the reading is asked
+			   for, which takes the same lock on the channel stack's thread while
+			   this one waits for its answer. Should the writing ever take this
+			   lock, or any other, the guard has to be looked at again: it is not
+			   a lock a thread may take twice. */
 			if (save_services)
+			{
+				CServiceManager::ChannelGuard guard;
 				CServiceManager::getInstance()->SaveServices(true, true);
+			}
 
 			// Recorded before the reading rather than after it, because what
 			// records it is read while the reading runs.
@@ -327,6 +360,13 @@ class RealChannelSource : public ChannelSource
 			if (!g_bouquetManager)
 				return Status::Internal;
 			CServiceManager::ChannelGuard guard;
+			/* The box rebuilds the list on threads of its own and without the lock of
+			   the layer above: under a rebuild the bouquets hold no channels for a while,
+			   or only the provider ones are back, and a position found then names
+			   another bouquet once it is through. Every change and every check before
+			   one finds its bouquet here first, so each is refused while one runs. */
+			if (g_bouquetManager->rebuilding())
+				return Status::Internal;
 			for (size_t i = 0; i < g_bouquetManager->Bouquets.size(); i++)
 			{
 				const CZapitBouquet *b = g_bouquetManager->Bouquets[i];
@@ -507,14 +547,15 @@ class RealChannelSource : public ChannelSource
 			return Status::Ok;
 		}
 
-		// The channel numbers the lists are drawn from, built again from the bouquets as they now
-		// are. It is what makes a change visible without a restart, and what rebuilds the bouquet
-		// of everything no other bouquet holds.
+		/* Sends nothing. The save above numbers the lists again itself and rebuilds the bouquet
+		   of everything no other bouquet holds, after it has answered and before it tells the
+		   screen that the bouquets changed, and the wait the layer above makes next is answered
+		   only once the daemon is through with all of that. A numbering asked for here was served
+		   right behind the save, while the screen, woken by it, walks the bouquets to rebuild its
+		   own lists, and it emptied and refilled that one bouquet under the walk. */
 		Status reloadBouquets()
 		{
 			if (!g_Zapit)
-				return Status::Internal;
-			if (!g_Zapit->renumChannellist())
 				return Status::Internal;
 			return Status::Ok;
 		}
@@ -531,6 +572,33 @@ class RealChannelSource : public ChannelSource
 				return Status::Internal;
 			(void) g_Zapit->getMode();
 			return Status::Ok;
+		}
+
+		/* A client of its own: the screen's calls to the daemon share one lock on
+		   g_Zapit, and a writer waiting on it for a minute would hold them all up.
+		   The daemon still answers it only after every command sent before, by
+		   anyone, which is the point of asking. */
+		Status settleCommands()
+		{
+			const bool settled = coreapi::editgate::settleWith(
+				[]() {
+					/* A busy daemon takes the question up only after what is
+					   in front of it. Asked anew after the bound rather than
+					   waited for through the transport's minute, so that the
+					   program closing is seen in between; on a client of its
+					   own, whose lock no other writer waits for. */
+					CBasicClient::Deadline bound(SETTLE_QUESTION_MS);
+					CZapitClient settler;
+					bool gone = false;
+					if (settler.awaitCommands(gone))
+						return coreapi::editgate::Attempt::Answered;
+					if (gone)
+						return coreapi::editgate::Attempt::Gone;
+					printf("[coreapi] the channel daemon did not confirm the commands sent to it, asking again\n");
+					return coreapi::editgate::Attempt::NoAnswer;
+				},
+				[]() { sleep(1); });
+			return settled ? Status::Ok : Status::Internal;
 		}
 };
 

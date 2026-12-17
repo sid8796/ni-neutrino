@@ -21,7 +21,7 @@
 #if 0
 For testing try:
 
-cat <<EOT > /usr/share/tuxbox/neutrino/luaplugins/test.lua
+cat <<EOT > /usr/share/tuxbox/neutrino/client-scripts/luaclient/test.lua
 #!/usr/bin/luaclient
 
 for i,v in ipairs(arg) do
@@ -30,9 +30,9 @@ end
 return "ok"
 EOT
 
-chmod +x /usr/share/tuxbox/neutrino/luaplugins/test.lua
+chmod +x /usr/share/tuxbox/neutrino/client-scripts/luaclient/test.lua
 
-/usr/share/tuxbox/neutrino/luaplugins/test.lua a b c d
+/usr/share/tuxbox/neutrino/client-scripts/luaclient/test.lua a b c d
 #endif
 
 #include <config.h>
@@ -227,6 +227,10 @@ bool CLuaServer::luaserver_parse_command(CBasicMessage::Header &rmsg __attribute
 		fprintf(stderr, "%s %s %d: receive_data failed\n", __file__, __func__, __LINE__);
 		return true;
 	}
+	if (size == 0) {
+		fprintf(stderr, "%s %s %d: empty request\n", __file__, __func__, __LINE__);
+		return true;
+	}
 	char data[size];
 	if (!CBasicServer::receive_data(connfd, data, size)) {
 		fprintf(stderr, "%s %s %d: receive_data failed\n", __file__, __func__, __LINE__);
@@ -239,8 +243,19 @@ bool CLuaServer::luaserver_parse_command(CBasicMessage::Header &rmsg __attribute
 	std::string luascript;
 	if (data[0] == '/')
 		luascript = data;
-	const char * path[2] = { LUAPLUGINDIR_VAR, LUAPLUGINDIR };
-	for (unsigned int i = 0; i < 2; i++)
+	/* then the default directories of the older option names, which
+	   configure defines only for a build that sets neither option: a
+	   script put there earlier still runs by its name */
+	const char * path[] = {
+		LUACLIENTSCRIPTDIR_VAR, LUACLIENTSCRIPTDIR,
+#ifdef LUACLIENTSCRIPTDIR_VAR_OLD
+		LUACLIENTSCRIPTDIR_VAR_OLD,
+#endif
+#ifdef LUACLIENTSCRIPTDIR_OLD
+		LUACLIENTSCRIPTDIR_OLD,
+#endif
+	};
+	for (unsigned int i = 0; i < sizeof(path) / sizeof(path[0]); i++)
 	{
 		std::string filename = path[i];
 		filename += "/";

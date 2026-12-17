@@ -1,10 +1,7 @@
 AM_CXXFLAGS = -fno-rtti -fno-exceptions -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS
 
 AM_CPPFLAGS = \
-	-I$(srcdir) \
 	-I$(top_builddir) \
-	-I$(top_srcdir) \
-	-I$(top_srcdir)/lib \
 	-I$(top_srcdir)/lib/libeventserver \
 	-I$(top_srcdir)/src \
 	-I$(top_srcdir)/src/include \
@@ -22,8 +19,8 @@ mdev_helper_SOURCES = mdev_helper.cpp
 
 # streamprobe uses the SAME streaminput core neutrino's record and
 # stream-relay paths use, so it exists exactly where that core does:
-# coolstream builds have no libstb-hal and therefore no core at all.
-if HAVE_LIBSTB_HAL
+# libstb-hal builds it for every box but a coolstream.
+if !BOXTYPE_CST
 bin_PROGRAMS += streamprobe
 streamprobe_SOURCES = streamprobe.c streamprobe_version.h
 # The first per-program flags in this directory. A named _CPPFLAGS replaces
@@ -31,8 +28,8 @@ streamprobe_SOURCES = streamprobe.c streamprobe_version.h
 # @HWLIB_CFLAGS@ inside it is what finds streaminput.h.
 streamprobe_CPPFLAGS = \
 	$(AM_CPPFLAGS) \
-	@AVFORMAT_CFLAGS@ \
 	@AVCODEC_CFLAGS@ \
+	@AVFORMAT_CFLAGS@ \
 	@AVUTIL_CFLAGS@
 streamprobe_LDADD = \
 	-lstb-hal \

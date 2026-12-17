@@ -73,8 +73,8 @@ int CLuaInstHourGlass::HourGlassNew(lua_State *L)
 	lua_Integer interval = HG_AUTO_PAINT_INTERVAL;
 	tableLookup(L, "interval", interval);
 
-	CLuaCCWindow *parent = NULL;
-	tableLookup(L, "parent", (void **)&parent);
+	int parent_slot = 0;
+	CLuaCCWindow *parent = CLuaInstCCWindow::ParentLookup(L, parent_slot);
 
 	lua_Integer shadow_mode = CC_SHADOW_OFF;
 	tableLookup(L, "shadow_mode", shadow_mode);
@@ -106,6 +106,7 @@ int CLuaInstHourGlass::HourGlassNew(lua_State *L)
 
 	luaL_getmetatable(L, "hourglass");
 	lua_setmetatable(L, -2);
+	(*udata)->parent_ref = CLuaInstCCWindow::ParentHold(L, parent_slot, parent);
 	return 1;
 }
 
@@ -155,7 +156,10 @@ int CLuaInstHourGlass::HourGlassDelete(lua_State *L)
 	CLuaHourGlass *D = HourGlassCheck(L, 1);
 	if (!D)
 		return 0;
-	D->h->kill();
+	/* An hourglass in a window belongs to the window's form, which may
+	   still show it: ~ScriptHourglass takes only one without a form off
+	   the screen and deletes it. */
+	CLuaInstCCWindow::ParentRelease(L, D->parent_ref);
 	delete D;
 	return 0;
 }

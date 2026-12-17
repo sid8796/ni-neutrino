@@ -36,6 +36,7 @@
 #include <linux/input.h>
 #include <stdint.h>
 #include <sys/types.h>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -80,6 +81,13 @@ void setInjectedKeyNodeForTest(const char *path);
 bool nodeCarriesKey(int fd, unsigned int code);
 void setNodeCarriesKeyForTest(bool (*probe)(int fd, unsigned int code));
 
+/* For a case that checks what is written to an event node, which no test
+   machine has one of to hand: path is opened as one in every build, beside
+   what /dev/input holds, and the next wait for a message checks the nodes
+   again, as a change of /dev/input makes it do. NULL takes the node away
+   from the next check on. */
+void setEventNodeForTest(const char *path);
+
 /* The reading of the bits an event node answers EVIOCGBIT(EV_KEY) with, kept
    apart from the ioctl so the reading can be checked without a node. In longs
    and not in bytes, because that is how the kernel lays them out, and on a
@@ -108,6 +116,10 @@ class CRCInput
 		{
 			int fd;
 			std::string path;
+			bool releases; // the node handed a key release in so far
+			// key events keyPending() read ahead, handed out first
+			std::deque<struct input_event> peeked;
+			in_dev() : fd(-1), releases(false) {}
 		};
 
 		uint32_t timerid;
@@ -115,17 +127,33 @@ class CRCInput
 
 		uint32_t *repeatkeys;
 		uint64_t longPressEnd;
+		/* Key releases handed out as key | RC_Release, see wantKeyRelease() */
+		bool release_events;
+		/* whether the node the key handed out last came from handed a key
+		   release in so far; the coolstream drivers (hd1 nevis_ir, hd2 cs_ir)
+		   are not counted on to */
+		bool releases_seen;
+		/* whether the key handed out last came from a key held down */
+		bool last_key_repeated;
 		bool longPressAny;
 		int fd_pipe_high_priority[2];
 		int fd_pipe_low_priority[2];
 		int fd_gamerc;
 		std::vector<in_dev> indev;
+		// What setKeyRepeatDelay() was given last, for nodes opened later.
+		unsigned int repeat_start_ms;
+		unsigned int repeat_period_ms;
+		bool repeat_given;
 		int fd_keyb;
 		int fd_event;
 		int fd_max;
 		__u16 rc_last_key;
 		OpenThreads::Mutex mutex;
 		OpenThreads::Mutex timer_mutex;
+		/* what postMsgFirst() put ahead; a lock of its own, as getMsg is
+		   called from more than one thread */
+		std::deque<event> first_msgs;
+		OpenThreads::Mutex first_mutex;
 
 		void open(bool recheck = false);
 		bool checkpath(in_dev id);
@@ -134,6 +162,7 @@ class CRCInput
 		int translate(int code);
 		int translate_revert(int code);
 		void calculateMaxFd(void);
+		void writeKeyRepeatDelay(size_t first);
 		int checkTimers();
 		bool mayRepeat(uint32_t key, bool bAllowRepeatLR = false);
 		bool mayLongPress(uint32_t key, bool bAllowRepeatLR = false);
@@ -302,10 +331,39 @@ class CRCInput
 		static int64_t calcTimeoutEnd(const int timeout_in_seconds);
 
 		void getMsgAbsoluteTimeout(neutrino_msg_t *msg, neutrino_msg_data_t *data, uint64_t *TimeoutEnd, bool bAllowRepeatLR = false);
+		/* For a caller that does its expensive work only once a held key is
+		   let go: while on, the release of a key is handed out as
+		   key | RC_Release with data 1 (RC_standby's stays as it was). Off
+		   by default, as the loops in general do not expect it; a caller
+		   turns it on around its own wait only, so the loops it opens never
+		   see one. Returns the old state. */
+		bool wantKeyRelease(bool on) { bool old = release_events; release_events = on; return old; }
+		/* The key the last getMsg handed out came from a key held down, and
+		   not from a press of its own. */
+		bool lastKeyRepeated(void) const { return last_key_repeated; }
+		/* The node the last key came from delivers key releases at all. Until
+		   it handed one, a caller waiting for a release can not count on one
+		   coming. */
+		bool keyReleasesSeen(void) const { return releases_seen; }
+		/* A key is pressed, or held, and not yet handed out: for a caller
+		   that would rather not start a long piece of work now. Reads what
+		   the input nodes have ahead, without waiting, and keeps it for the
+		   next getMsg, so nothing is lost and the order stays; a release
+		   alone does not count. */
+		bool keyPending(void);
 		void getMsg(neutrino_msg_t *msg, neutrino_msg_data_t *data, int Timeout, bool bAllowRepeatLR = false);         // get message, timeout in 1/10 secs
 		void getMsg_ms(neutrino_msg_t *msg, neutrino_msg_data_t *data, int Timeout, bool bAllowRepeatLR = false);      // get message, timeout in msecs
 		void getMsg_us(neutrino_msg_t *msg, neutrino_msg_data_t *data, uint64_t Timeout, bool bAllowRepeatLR = false); // get message, timeout in µsecs
 		bool postMsg(const neutrino_msg_t msg, const neutrino_msg_data_t data, const bool Priority = true);            // push message back into buffer, false if the queue would not take it
+		/* Puts a message ahead of everything the next call of getMsg hands
+		   out: expired timers, keys, both pipes and the event socket; a call
+		   that is already waiting does not see it. Several come out in the
+		   order they were put, and nothing refuses one. The data go along
+		   unchanged: whoever reads the message releases a payload as one sent
+		   with postMsg. A message nobody read has its data released with this
+		   object if it lies from RC_WithData up to RC_WithDataEnd, as postMsg
+		   does with one its pipe refused. */
+		void postMsgFirst(const neutrino_msg_t msg, const neutrino_msg_data_t data);
 		void clearRCMsg();
 
 		int messageLoop(bool anyKeyCancels = false, int timeout = -1);

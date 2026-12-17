@@ -395,7 +395,7 @@ TEST_CASE("every heading a row stands under is one of its section, in a place of
 
 TEST_CASE("the HDMI-CEC rows stand under one heading and the picture's own rows under none", "[settingstable]")
 {
-	const char *const cec[] = { "hdmi_cec_mode", "hdmi_cec_view_on", "hdmi_cec_standby", "hdmi_cec_volume" };
+	const char *const cec[] = { "hdmi_cec_mode", "hdmi_cec_view_on", "hdmi_cec_standby", "hdmi_cec_wakeup", "hdmi_cec_sleep", "hdmi_cec_volume" };
 	for (size_t i = 0; i < sizeof(cec) / sizeof(cec[0]); ++i)
 	{
 		INFO(cec[i]);
@@ -907,6 +907,36 @@ TEST_CASE("every shipped row names a section, and a row with a hint names a labe
 	CHECK(rows > 0);
 }
 
+/* The parental screen explains each of its choices in the hint of the row, and
+   the hint is what the web UI and a model read with the row: one left without
+   shows there as a bare name, and these are the choices that reverse or switch
+   off what a lock does. */
+TEST_CASE("every parental row a screen shows carries its hint", "[settingstable][parental]")
+{
+	static const struct { const char *key; const char *hint; } kExpected[] = {
+		{ "parentallock_prompt", "menu.hint_parentallock_prompt" },
+		{ "parentallock_lockage", "menu.hint_parentallock_lockage" },
+		{ "parentallock_defaultlocked", "menu.hint_parentallock_bouquetmode" },
+		{ "parentallock_zaptime", "menu.hint_parentallock_zaptime" },
+		{ "parentallock_pincode", "menu.hint_parentallock_changepin" },
+	};
+	size_t found = 0;
+	for (size_t i = 0; i < settingsTableCount(); ++i)
+	{
+		const Descriptor &d = settingsTable()[i];
+		for (size_t e = 0; e < sizeof(kExpected) / sizeof(kExpected[0]); ++e)
+		{
+			if (std::string(d.key) != kExpected[e].key)
+				continue;
+			INFO("row " << d.key);
+			++found;
+			REQUIRE(d.hint_key != NULL);
+			CHECK(std::string(d.hint_key) == kExpected[e].hint);
+		}
+	}
+	CHECK(found == sizeof(kExpected) / sizeof(kExpected[0]));
+}
+
 /* The unit a number is shown with is part of what the row says, as its bounds
    are. Only a whole number has one, and a row names a unit or a format and never
    both. The names are held to the catalog by check-locale-catalog.sh; what is held
@@ -928,6 +958,13 @@ TEST_CASE("every number row that shows a unit says which, and nothing else carri
 #if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 		{ "recording_bufsize", "unit.short.megabyte" },
 		{ "recording_bufsize_dmx", "unit.short.megabyte" },
+#endif
+		// The CI clock, where it is a number and not the named steps of ARM and MIPS.
+#if !HAVE_ARM_HARDWARE && !HAVE_MIPS_HARDWARE
+		{ "ci_clock_0", "unit.short.megahertz" },
+		{ "ci_clock_1", "unit.short.megahertz" },
+		{ "ci_clock_2", "unit.short.megahertz" },
+		{ "ci_clock_3", "unit.short.megahertz" },
 #endif
 		{ "zapto_pre_time", "unit.short.minute" },
 		{ "record_safety_time_before", "unit.short.minute" },
@@ -1030,7 +1067,7 @@ const TextRuleExpectation kTextRules[] = {
 	{ "plugins_game", TextKind::PathList, 0, 0, NULL, MustExist::No, NULL, false },
 	{ "plugins_lua", TextKind::PathList, 0, 0, NULL, MustExist::No, NULL, false },
 	{ "plugins_python", TextKind::PathList, 0, 0, NULL, MustExist::No, NULL, false },
-	{ "plugins_script", TextKind::PathList, 0, 0, NULL, MustExist::No, NULL, false },
+	{ "plugins_shell", TextKind::PathList, 0, 0, NULL, MustExist::No, NULL, false },
 	{ "plugins_tool", TextKind::PathList, 0, 0, NULL, MustExist::No, NULL, false },
 	{ "backup_dir", TextKind::Directory, 0, 0, NULL, MustExist::No, NULL, false },
 	{ "ifname", TextKind::NameFromList, 0, 0, NULL, MustExist::No, NULL, false },

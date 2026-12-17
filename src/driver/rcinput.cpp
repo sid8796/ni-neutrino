@@ -33,6 +33,8 @@
 #include <system/helpers.h>
 
 #include <stdio.h>
+#include <stdint.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/types.h>
 #include <sys/time.h>
@@ -118,7 +120,7 @@ std::vector<std::string> injectedKeyNodes()
 #elif BOXMODEL_H7
 	out.push_back("/dev/input/event2");
 	out.push_back("/dev/input/event1");
-#elif BOXMODEL_MULTIBOX || BOXMODEL_MULTIBOXSE || BOXMODEL_OSMIO4K || BOXMODEL_OSMIO4KPLUS
+#elif BOXMODEL_MULTIBOX || BOXMODEL_MULTIBOXSE || BOXMODEL_OSMIO4K || BOXMODEL_OSMIO4KPLUS || BOXMODEL_OSMINI4K
 	out.push_back("/dev/input/event0");
 	out.push_back("/dev/input/event1");
 #elif !HAVE_GENERIC_HARDWARE
@@ -160,8 +162,17 @@ void setNodeCarriesKeyForTest(bool (*probe)(int fd, unsigned int code))
 	node_carries_key = probe ? probe : probeNode;
 }
 
-static unsigned int _start_ms = 0;
-static unsigned int _repeat_ms = 0;
+/* A node open() opens as it opens an event node under /dev/input, in every
+   build, and a recheck of the nodes on the next wait for a message, as a
+   change of /dev/input brings one. */
+static const char *test_event_node = NULL;
+static bool test_recheck = false;
+
+void setEventNodeForTest(const char *path)
+{
+	test_event_node = path;
+	test_recheck = path != NULL;
+}
 
 #ifdef RCDEBUG
 #define d_printf printf
@@ -178,6 +189,9 @@ CRCInput::CRCInput()
 	timerid= 1;
 	repeatkeys = NULL;
 	longPressAny = false;
+	release_events = false;
+	releases_seen = false;
+	last_key_repeated = false;
 
 	// pipe for internal event-queue
 	// -----------------------------
@@ -232,6 +246,8 @@ CRCInput::CRCInput()
 		exit( -1 );
 	}
 	repeat_block = repeat_block_generic = 0;
+	repeat_start_ms = repeat_period_ms = 0;
+	repeat_given = false;
 	checkdev();
 	open();
 	rc_last_key =  KEY_MAX;
@@ -247,6 +263,10 @@ bool CRCInput::checkdev()
 	/* stat()ing the directory is fast and cheap. If a device gets added or
 	 * removed, the mtime of /dev/input/ will change, which in turn
 	 * warrants a more thorough investigation */
+	if (test_recheck) {
+		test_recheck = false;
+		return true;
+	}
 	struct stat st;
 	if (stat("/dev/input/", &st) == 0) {
 		if (st.st_mtim.tv_sec != devinput_mtime.tv_sec ||
@@ -282,6 +302,8 @@ void CRCInput::open(bool recheck)
 	OpenThreads::ScopedLock<OpenThreads::Mutex> m_lock(mutex);
 
 	struct in_dev id;
+	// The nodes this call adds are the ones from here on.
+	const size_t first_new = indev.size();
 
 #if !HAVE_GENERIC_HARDWARE
 	DIR *dir;
@@ -333,7 +355,18 @@ void CRCInput::open(bool recheck)
 	}
 	closedir(dir);
 #endif
-	setKeyRepeatDelay(0, 0);
+	if (test_event_node) {
+		id.path = test_event_node;
+		if (!checkpath(id)) {
+			id.fd = ::open(id.path.c_str(), O_RDWR|O_NONBLOCK|O_CLOEXEC);
+			if (id.fd != -1)
+				indev.push_back(id);
+		}
+	}
+	/* What the settings gave, for the nodes just added, such as a keyboard
+	   plugged in: a node keeps what it was given, so the ones open before
+	   are left alone. */
+	writeKeyRepeatDelay(first_new);
 	id.path = loop_input_node;
 	if (! checkpath(id)) {
 		id.fd = ::open(id.path.c_str(), O_RDWR|O_NONBLOCK|O_CLOEXEC);
@@ -431,6 +464,12 @@ void CRCInput::calculateMaxFd()
 **************************************************************************/
 CRCInput::~CRCInput()
 {
+	/* a payload put ahead that nobody read, by the rule postMsg() applies
+	   to one the pipe refused */
+	for (std::deque<event>::iterator it = first_msgs.begin(); it != first_msgs.end(); ++it)
+		if (it->msg >= RC_WithData && it->msg < RC_WithDataEnd)
+			delete[] (unsigned char *) it->data;
+
 	close();
 
 	if(fd_pipe_high_priority[0])
@@ -721,6 +760,18 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 	fd_set rfds;
 
 	*data = 0;
+	last_key_repeated = false;
+
+	{
+		OpenThreads::ScopedLock<OpenThreads::Mutex> lock(first_mutex);
+		if (!first_msgs.empty())
+		{
+			*msg = first_msgs.front().msg;
+			*data = first_msgs.front().data;
+			first_msgs.pop_front();
+			return;
+		}
+	}
 
 	/* reopen a missing input device
 	 * TODO: real hot-plugging, e.g. of keyboards and triggering this loop...
@@ -777,7 +828,23 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 		FD_SET(fd_pipe_high_priority[0], &rfds);
 		FD_SET(fd_pipe_low_priority[0], &rfds);
 
+		/* events keyPending() read ahead come first, so do not wait */
+		bool have_peeked = false;
+		for (unsigned int i = 0; i < indev.size(); i++)
+			if (indev[i].fd != -1 && !indev[i].peeked.empty())
+				have_peeked = true;
+		if (have_peeked)
+			tvselect.tv_sec = tvselect.tv_usec = 0;
+
 		int status =  select(fd_max+1, &rfds, NULL, NULL, &tvselect);
+
+		if (have_peeked && status != -1) {
+			for (unsigned int i = 0; i < indev.size(); i++)
+				if (indev[i].fd != -1 && !indev[i].peeked.empty())
+					FD_SET(indev[i].fd, &rfds);
+			if (status == 0)
+				status = 1;
+		}
 
 		if ( status == -1 )
 		{
@@ -1038,6 +1105,30 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 								*data = (unsigned long) p;
 								dont_delete_p = true;
 								break;
+							case NeutrinoMessages::EVT_API_MESSAGE :
+							{
+								/* A kind byte, the message's number, then the
+								   sender and the text, each ending in a zero byte,
+								   the text's the last byte. The reader has only the
+								   pointer, so a body laid out otherwise is dropped
+								   here, where its size is still known. */
+								const unsigned head = 1 + sizeof(uint32_t);
+								// The size first: no offset is taken into a body too short to hold one.
+								const unsigned char *last = emsg.dataSize >= head + 2 ? p + emsg.dataSize - 1 : NULL;
+								const unsigned char *sender_end = last != NULL
+									? (const unsigned char *) memchr(p + head, 0, emsg.dataSize - head - 1) : NULL;
+								if (sender_end != NULL && p[0] <= 1 && *last == 0 &&
+								    memchr(sender_end + 1, 0, last - (sender_end + 1)) == NULL)
+								{
+									*msg = NeutrinoMessages::EVT_API_MESSAGE;
+									*data = (unsigned long) p;
+									dont_delete_p = true;
+								}
+								else
+									printf("[neutrino] event INITID_HTTPD - message of %u bytes not laid out as one, dropped\n",
+										emsg.dataSize);
+								break;
+							}
 							case NeutrinoMessages::CHANGEMODE :	// Change
 								*msg = NeutrinoMessages::CHANGEMODE;
 								*data = *(unsigned long*) p;
@@ -1436,7 +1527,13 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 				memset(&ev, 0, sizeof(ev));
 				/* we later check for ev.type = EV_SYN = 0x00, so set something invalid here... */
 				ev.type = EV_MAX;
-				int ret = read((*i).fd, &ev, sizeof(t_input_event));
+				int ret;
+				if (!(*i).peeked.empty()) {
+					ev = (*i).peeked.front();
+					(*i).peeked.pop_front();
+					ret = sizeof(t_input_event);
+				} else
+					ret = read((*i).fd, &ev, sizeof(t_input_event));
 				if (ret != sizeof(t_input_event)) {
 					if (errno == ENODEV) {
 						/* hot-unplugged? */
@@ -1486,6 +1583,12 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 					CTimerManager::getInstance()->cancelShutdownOnWakeup();
 				}
 
+				/* Whether this node hands releases at all decides how a
+				   caller waiting for one can count on it; learnt per node, as
+				   a usb keyboard does while a coolstream remote may not. */
+				if (ev.value == 0)
+					(*i).releases = true;
+				releases_seen = (*i).releases;
 				uint32_t trkey = translate(ev.code);
 				printf("key: %04x value %d, translate: %04x -%s-\n", ev.code, ev.value, trkey, getKeyName(trkey).c_str());
 				if (trkey == RC_nokey)
@@ -1523,6 +1626,16 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 				if (ev.value) {
 					d_printf("rc_last_key %04x rc_last_repeat_key %04x\n\n", rc_last_key, rc_last_repeat_key);
 					bool keyok = true;
+					/* A key held down: the same key again before it was let go.
+					   A driver that hands no release (hd1/hd2 may not) leaves
+					   rc_last_key set, so a second press of its own counts as
+					   held only while it comes as fast as the driver repeats. */
+					bool held = (trkey == rc_last_key);
+					if (held && !releases_seen) {
+						uint64_t hold_us = 1000ULL * (repeat_start_ms > repeat_period_ms ? repeat_start_ms : repeat_period_ms) + 150000ULL;
+						if (now_pressed < last_keypress || now_pressed > last_keypress + hold_us)
+							held = false;
+					}
 #if 0
 					uint64_t now_pressed;
 					tv = ev.time;
@@ -1567,6 +1680,7 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 #endif
 						{
 							last_keypress = now_pressed;
+							last_key_repeated = held;
 
 							*msg = trkey;
 							*data = 0; /* <- button pressed */
@@ -1579,6 +1693,11 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 					rc_last_key = KEY_MAX;
 					if (trkey == RC_standby) {
 						*msg = RC_standby;
+						*data = 1; /* <- button released */
+						return;
+					}
+					if (release_events) {
+						*msg = trkey | RC_Release;
 						*data = 1; /* <- button released */
 						return;
 					}
@@ -1659,6 +1778,57 @@ bool CRCInput::postMsg(const neutrino_msg_t msg, const neutrino_msg_data_t data,
 	return false;
 }
 
+void CRCInput::postMsgFirst(const neutrino_msg_t msg, const neutrino_msg_data_t data)
+{
+	struct event buf;
+	buf.msg  = msg;
+	buf.data = data;
+
+	OpenThreads::ScopedLock<OpenThreads::Mutex> lock(first_mutex);
+	first_msgs.push_back(buf);
+}
+
+
+bool CRCInput::keyPending(void)
+{
+	/* bounds what is held back, should a node never run dry */
+	static const size_t max_peeked = 64;
+	/* bounds the records read from a node in one call, kept or dropped, so
+	   a node that keeps handing records ends the loop all the same; what is
+	   left stays queued for getMsg */
+	static const unsigned int max_reads = 256;
+	bool pending = false;
+
+	/* close() empties indev under this lock and is reached from other
+	   threads too (stopInput() for a remote control lock sent to zapit);
+	   held here, a node and the events kept for it stay while they are
+	   read. The reads do not block and are bounded, so close() waits only
+	   briefly. */
+	OpenThreads::ScopedLock<OpenThreads::Mutex> m_lock(mutex);
+
+	for (unsigned int i = 0; i < indev.size(); i++)
+	{
+		in_dev &d = indev[i];
+		if (d.fd == -1)
+			continue;
+		t_input_event ev;
+		unsigned int reads = 0;
+		/* the nodes are opened O_NONBLOCK: this ends with what is there */
+		while (d.peeked.size() < max_peeked && reads++ < max_reads &&
+		       read(d.fd, &ev, sizeof(t_input_event)) == sizeof(t_input_event))
+		{
+			/* what getMsg drops anyway (EV_SYN after every key, the
+			   coolstream driver's echo as key 0) is not kept */
+			if (ev.type != EV_KEY || ev.code == KEY_RESERVED)
+				continue;
+			d.peeked.push_back(ev);
+		}
+		for (std::deque<t_input_event>::const_iterator it = d.peeked.begin(); it != d.peeked.end(); ++it)
+			if (it->value != 0)
+				pending = true;
+	}
+	return pending;
+}
 
 void CRCInput::clearRCMsg()
 {
@@ -1666,6 +1836,7 @@ void CRCInput::clearRCMsg()
 
 	for (unsigned int i = 0; i < indev.size(); i++)
 	{
+		indev[i].peeked.clear();
 		if (indev[i].fd != -1)
 		{
 			while (read(indev[i].fd, &ev, sizeof(t_input_event)) == sizeof(t_input_event))
@@ -1987,16 +2158,24 @@ int CRCInput::translate_revert(int code)
 
 void CRCInput::setKeyRepeatDelay(unsigned int start_ms, unsigned int repeat_ms)
 {
-	if (start_ms == 0 && repeat_ms == 0) {
-		start_ms = _start_ms;
-		repeat_ms = _repeat_ms;
-	} else {
-		_start_ms = start_ms;
-		_repeat_ms = repeat_ms;
-	}
+	repeat_start_ms = start_ms;
+	repeat_period_ms = repeat_ms;
+	repeat_given = true;
+	writeKeyRepeatDelay(0);
+}
+
+/* The delays setKeyRepeatDelay() was given last, written to the nodes from
+   index first on. Nothing before it was called, so a node opened before the
+   settings are applied keeps the driver's own. */
+void CRCInput::writeKeyRepeatDelay(size_t first)
+{
+	if (!repeat_given)
+		return;
+	const unsigned int start_ms = repeat_start_ms;
+	const unsigned int repeat_ms = repeat_period_ms;
 	/* iterate backwards or the vector will be corrupted by the indev.erase(i) */
 	std::vector<in_dev>::iterator it = indev.end();
-	while (it != indev.begin()) {
+	while (it != indev.begin() + first) {
 		--it;
 		int fd = (*it).fd;
 		std::string path = (*it).path;

@@ -42,7 +42,7 @@
 #include "femanager.h"
 #include "fbc.h"
 #include "capmt.h"
-#include <hardware/dmx.h>
+#include <dmx_hal.h>
 #include <OpenThreads/ScopedLock>
 
 static int fedebug = 0;
@@ -655,7 +655,10 @@ void CFEManager::saveSettings(bool write)
 					       existing_modified);
 			return;
 		}
-		config_exist = configfile.saveConfig(FECONFIGFILE);
+		/* A save that did not land leaves the file as it was: whether there is
+		   one is still what it was before. */
+		if (configfile.saveConfig(FECONFIGFILE))
+			config_exist = true;
 		//configfile.setModifiedFlag(false);
 	}
 }

@@ -36,6 +36,7 @@
 
 #include <gui/components/cc.h>
 #include <gui/widget/menue.h>
+#include <driver/rcinput.h>
 
 /* One item a script added to its menu. The type is the word the script used
  * for it and the id is the one it answers to; the rest is what the row it
@@ -72,13 +73,15 @@ struct ScriptMenuItemParams
 	std::string		valid_chars;	/* of a stringinput */
 	std::string		help;
 	std::string		help2;
-	int			size;
-	neutrino_msg_t		directkey;
-	bool			pulldown;
-	bool			enabled;
-	bool			sms;
-	bool			masked;
-	bool			dir_mode;
+	/* A binding reads only what a script wrote; what it left out keeps
+	 * these, never what the stack held where the params were made. */
+	int			size = 0;
+	neutrino_msg_t		directkey = CRCInput::RC_nokey;
+	bool			pulldown = false;
+	bool			enabled = true;
+	bool			sms = false;
+	bool			masked = false;
+	bool			dir_mode = false;
 };
 
 /* The menu a script fills: the widget it draws in, the items it has added and
@@ -150,6 +153,22 @@ class ScriptMenu
 		/* What the row of a masked entry shows: whether a value is set,
 		 * never the value itself. */
 		static std::string	maskedText(const std::string &value);
+
+		/* What the two rows that open a dialog of the box do when they are
+		 * picked, up to the point where the answer goes to the script - that
+		 * last step is the binding's, as with every row.
+		 *
+		 * The keyboard a keyboardinput opens: the value is written where
+		 * the row keeps it, and a masked row is told what to show. */
+		static void	keyboardInput(const std::string &name, std::string *value, int size,
+					CChangeObserver *observ, const char *icon,
+					const std::string &help, const std::string &help2,
+					bool masked, CMenuForwarder *row);
+		/* The browser a filebrowser opens, on the directory the value lies
+		 * in and with the filters the script named; the value is written
+		 * only where something was picked. */
+		static void	browse(std::string *value, bool dirMode,
+					const std::vector<std::string> &filter);
 
 		/* The line a chooser that named no options leaves behind. */
 		void		optionError(void);

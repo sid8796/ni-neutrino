@@ -40,7 +40,15 @@
 #include "gui/user_menue.h"
 #include <timerdclient/timerdtypes.h>
 #include <sigc++/signal.h>
+#include <OpenThreads/Mutex>
+#include <atomic>
+#include <functional>
 #include <string>
+#include <utility>
+#include <vector>
+
+#include <coreapi/base/editgate.h>
+#include <system/heldmessages.h>
 
 #define ANNOUNCETIME (1 * 60)
 
@@ -88,8 +96,18 @@ private:
 	int                             network_dhcp;
 	int                             network_automatic_start;
 
-	int				mode;
-	int				lastMode;
+	/* written by the main thread, read on other threads (web server,
+	   stream server, API) */
+	std::atomic<int>		mode;
+	std::atomic<int>		lastMode;
+	/* the list channelList points to, 1 radio, 0 TV, -1 before the
+	   first one, for threads that must not touch the list objects */
+	std::atomic<int>		activeList;
+	/* the ids of both lists, 0 TV, 1 radio, as channelsInit() built
+	   them and in their order, for threads that must not touch the list
+	   objects */
+	std::vector<t_channel_id>	listChannelIds[2];
+	OpenThreads::Mutex		listChannelIdsMutex;
 	bool 				init_cec_setting;
 	int				lastChannelMode;
 	struct timeval                  standby_pressed_at;
@@ -101,10 +119,48 @@ private:
 	bool				skipShutdownTimer;
 	bool 				skipSleepTimer;
 	bool                            lockStandbyCall;
+	/* Set by the main loop right before it hands a message to handleMsg, and
+	   taken back by handleMsg as it starts: a screen with a loop of its own
+	   that passes a message on leaves it false. */
+	bool                            top_level_msg;
+	// A reload of the plugin list asked for while a screen was open.
+	bool                            plugins_reload_pending;
+	// A shift asked for over the wire while a screen was open.
+	bool                            timeshift_pending;
+	// What handleMsg holds back while a SystemMsgHold lives.
+	CHeldMessages                   held_msgs;
+	/* The hold of the channel list and the bouquet list on the gate between
+	   the box's bouquet edits and the interfaces (coreapi::editgate): taken by
+	   their menus before those read what they change, given back at the top
+	   of the main loop, where no list is open any more, after what they marked
+	   is saved there. */
+	coreapi::editgate::BoxEdit      list_edits;
+	// channelsInit found the gate held and could not create the favourites.
+	bool                            favorites_missing;
+	/* Holds kept until the channel daemon confirms, each with what is said
+	   once it has, whose thread could not be started yet (startBoxSettles). */
+	std::vector<std::pair<coreapi::editgate::BoxEdit *, unsigned> > unstarted_settles;
+	/* Reloads of the channel lists asked for while a bouquet edit may be open,
+	   run in order at the top of the main loop, each under a hold of its own;
+	   a job answers whether it sent the channel daemon anything. */
+	std::vector<std::function<bool()> > queued_reloads;
+	bool saveMarkedListEdits();
+	bool createFavoritesBouquet();
+	void settleBoxEdit(coreapi::editgate::BoxEdit *edit, unsigned after = 0);
+	void startBoxSettles();
+	void finishBoxEdits();
+	void runQueuedReloads();
 	bool				deferred_deepstandby;
 	uint32_t			deferred_recheck_timer;
 	bool				webchannels_boot_check_done;
 	uint32_t			webchannels_retry_timer;
+	uint32_t			xmltv_delay_timer;
+	time_t				xmltv_delay_deadline;
+	time_t				xmltv_delay_due;
+	time_t				xmltv_last_webtv_start;
+	void xmltv_arm_timer(int sec);
+	bool xmltv_drop_lost_timer(time_t now);
+	void xmltv_webtv_started();
 	bool 				pbBlinkChange;
 	bool				channels_changed;
 	bool				favorites_changed;
@@ -139,6 +195,7 @@ private:
 
 	void ExitRun(int can_shutdown = 0);
 	void RealRun();
+	void startAskedTimeshift();
 	void InitZapper();
 	void InitTimerdClient();
 	void InitZapitClient();
@@ -180,14 +237,39 @@ public:
 	CChannelList			*channelList;
 
 	static CNeutrinoApp* getInstance();
+	/* A message for the screens from a thread beside the main loop, offered
+	   once under inputPostLock(): false, with a line in the log, where the
+	   input is not there or its queue is full. */
+	static bool postToScreens(neutrino_msg_t msg, neutrino_msg_data_t data);
 
 	void channelsInit(bool bOnly = false);
+	/* The selected channel of the GUI's channel list, copied under the
+	   channel lock for a thread beside the main loop: the lists are swapped
+	   and the channels freed under that lock. False while there is no list
+	   or no selected entry. */
+	bool copyActiveChannel(t_channel_id &id, t_channel_id &epg_id, int &number, std::string *name = NULL);
+	/* List views open on screen, and zaps through a list: they hand
+	   messages on to handleMsg, in their own loop or in that of a window
+	   they show, and use their lists afterwards, so standbyMode leaves the
+	   reload of the SDT changes, which deletes the lists, for later while
+	   one is. */
+	std::atomic<int> list_views_open;
+	// Counts a list view or a zap as open for its scope.
+	class ListViewOpen
+	{
+		public:
+			ListViewOpen() { CNeutrinoApp::getInstance()->list_views_open++; }
+			~ListViewOpen() { CNeutrinoApp::getInstance()->list_views_open--; }
+		private:
+			ListViewOpen(const ListViewOpen &);
+			ListViewOpen &operator=(const ListViewOpen &);
+	};
 	/* lock_held: the caller holds the channel lock, the full reload does */
 	void invalidateChannelLists(bool lock_held = false);
 	int run(int argc, char **argv);
 
 #if ENABLE_PIP
-#if !HAVE_CST_HARDWARE && !HAVE_GENERIC_HARDWARE
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 	bool avinput_pip;
 	void StartAVInputPiP();
 	void StopAVInputPiP();
@@ -217,6 +299,11 @@ public:
 	int getLastMode() {
 		return lastMode;
 	}
+	int getActiveList() {
+		return activeList;
+	}
+	/* a copy of the ids of the active list, empty before the first one */
+	std::vector<t_channel_id> getActiveListChannelIds();
 	int getVideoFormat() { return g_settings.video_Format; }
 	void switchTvRadioMode(const int prev_mode = NeutrinoModes::mode_unknown);
 	void switchInfoIconsOnOff();
@@ -225,14 +312,60 @@ public:
 	
 	bool isMuted() {return current_muted; }
 	void setCurrentMuted(int m) { current_muted = m; }
-	int recordingstatus;
+	/* written by the main thread, read on other threads (web server,
+	   stream server, API) */
+	std::atomic<int> recordingstatus;
 	void MakeSectionsdConfig(CSectionsdClient::epg_config& config);
 	void reloadSetup();
 	void carryWaitingSettings();
+	/* Takes the gate between the box's bouquet edits and the interfaces for a
+	   screen about to change bouquets in place: once, without waiting. Where
+	   a writer over the network holds it, or the channel daemon reloads the
+	   lists, a short notice says so without handling any message, and the
+	   answer is false: the screen then reads and changes nothing. */
+	bool takeBouquetEdit(coreapi::editgate::BoxEdit &edit);
+	/* While one lives, handleMsg holds back standby, shutdown, a reboot or
+	   restart and the other messages CHeldMessages names, instead of running
+	   them under windows that keep unsaved changes; the windows close first,
+	   asking systemMsgWaiting() before they read. As it ends, it puts what was
+	   held ahead of everything else, in the order it came. */
+	class SystemMsgHold
+	{
+		public:
+			SystemMsgHold();
+			~SystemMsgHold();
+		private:
+			SystemMsgHold(const SystemMsgHold &);
+			SystemMsgHold &operator=(const SystemMsgHold &);
+	};
+	// A message is held, and the windows open on screen are to close.
+	bool systemMsgWaiting() const { return held_msgs.waiting(); }
+	// A SystemMsgHold lives.
+	bool holdingSystemMsgs() const { return held_msgs.active(); }
+	// The hold of the channel list and the bouquet list, taken first by their menus.
+	bool beginListEdit();
+	// The favourites bouquet, created where it is missing, under the gate.
+	void ensureFavoritesBouquet();
+	/* What a hold kept until the channel daemon confirms says once it has: to
+	   readers over the network that the bouquets changed, and to the screens
+	   that they rebuild their lists, for a discard that read the files back. */
+	enum { SETTLED_PUBLISH = 1, SETTLED_REBUILD = 2 };
+	/* A box hold whose save or discard the channel daemon did not confirm: kept,
+	   on another object, until it does (settleBoxEdit), the screen going on;
+	   after is what is said then. */
+	void keepUntilSettled(coreapi::editgate::BoxEdit &hold, unsigned after);
+	/* A save of the bouquets from a screen outside the editors, under the gate
+	   and held until the channel daemon has confirmed it. False where the
+	   files were not written. */
+	bool saveBouquetsWhenFree();
+	// A reload of the channel lists, run at the top of the main loop (runQueuedReloads).
+	void queueChannelReload(const std::function<bool()> &job);
 	int GetChannelMode(void) {
 		return lastChannelMode;
 	};
-	void SetChannelMode(int mode);
+	/* mirror_deferred: where given, gets true instead of the display update
+	   of the radio mode, which the caller then makes itself */
+	void SetChannelMode(int mode, bool *mirror_deferred = NULL);
 	void MarkChannelsChanged(void) { channels_changed = true; };
 	void MarkFavoritesChanged(void) { favorites_changed = true; };
 	void MarkBouquetsChanged(void) { bouquets_changed = true; };
@@ -265,7 +398,8 @@ public:
 	void tryDeferredDeepStandby(void);
 	void lockPlayBack(bool blank = true);
 	void stopPlayBack(bool lock = false);
-	bool adjustToChannelID(const t_channel_id channel_id);
+	/* mirror_deferred: handed on to SetChannelMode() */
+	bool adjustToChannelID(const t_channel_id channel_id, bool *mirror_deferred = NULL);
 	//signal/event handler before restart of neutrino gui
 	sigc::signal<void> OnBeforeRestart;
 	sigc::signal<void> OnShutDown;
@@ -295,13 +429,18 @@ public:
 		for (std::list<std::string>::iterator it = xmltv.begin(); it != xmltv.end(); it++)
 			g_Sectionsd->readSIfromXMLTV((*it).c_str());
 	}
+	/* Reads both XMLTV lists a while after start and wake-up, not with the
+	   first zap: on a slow box the download and parsing of a large guide
+	   starve a web channel that starts at the same time. */
+	void xmltv_readepg_delayed(int delay = -1);
 	void xmltv_xml_auto_readepg()
 	{
 		/* A copy, as above: a channel reload empties and fills this list from
-		   the channel daemon's thread. */
+		   the channel daemon's thread. The channel lists named these sources,
+		   so sectionsd fetches them under the rules of downloadListedUrl. */
 		std::list<std::string> xmltv = settingsCopy(g_settings.xmltv_xml_auto);
 		for (std::list<std::string>::iterator it = xmltv.begin(); it != xmltv.end(); it++)
-			g_Sectionsd->readSIfromXMLTV((*it).c_str());
+			g_Sectionsd->readSIfromListedXMLTV((*it).c_str());
 	}
 };
 #endif

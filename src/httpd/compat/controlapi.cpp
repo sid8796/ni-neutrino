@@ -54,13 +54,14 @@
 extern CPictureViewer *g_PicViewer;
 
 #include "httpd/compat/helper.h"
+#include "httpd/compat/mount.h"
 #include "httpd/compat/query.h"
 #include "httpd/compat/scriptrunner.h"
 #include "httpd/compat/settingsfile.h"
 #include "httpd/compat/standby.h"
 #include "httpd/compat/neutrinoapi.h"
 #include "httpd/compat/controlapi.h"
-#include <hardware/video.h>
+#include <video_hal.h>
 #include <zapit/femanager.h>
 
 /* Two of the four files /control/config names, spelled here because the header
@@ -126,7 +127,7 @@ extern CBouquetManager *g_bouquetManager;
 #define RC_DEVICE_FALLBACK "/dev/input/event1"
 #endif
 
-#elif BOXMODEL_MULTIBOX || BOXMODEL_MULTIBOXSE || BOXMODEL_OSMIO4K || BOXMODEL_OSMIO4KPLUS
+#elif BOXMODEL_MULTIBOX || BOXMODEL_MULTIBOXSE || BOXMODEL_OSMIO4K || BOXMODEL_OSMIO4KPLUS || BOXMODEL_OSMINI4K
 #ifndef RC_DEVICE
 #define RC_DEVICE "/dev/input/event0"
 #endif
@@ -167,6 +168,27 @@ static const char *getVersionInfoPath()
 	return IMAGE_VERSION_FILE;
 }
 
+// The most an image's version file may hold to be answered with; the ones
+// images carry are around a thousand bytes.
+static const size_t VERSION_INFO_MAX = 64 * 1024;
+
+/* The image's version file as an answer, without the lines that hold a
+   secret: the file is a list of name=value lines, and one of them can be a
+   key (withoutSecretLines). It is read once as a sent file is
+   (readSentFile: one open without following a link, a regular file) and
+   written as text; nothing of it is sent by its name. 404 where there is no
+   such file, where it cannot be read or is longer than VERSION_INFO_MAX. */
+static void sendVersionInfo(httpd::compat::CyhookHandler *hh)
+{
+	std::string text;
+	if (!httpd::compat::readSentFile(getVersionInfoPath(), text) || text.size() > VERSION_INFO_MAX)
+	{
+		hh->SetError(httpd::compat::HTTP_NOT_FOUND);
+		return;
+	}
+	hh->Write(httpd::compat::withoutSecretLines(text));
+}
+
 //=============================================================================
 // constructor und destructor
 //=============================================================================
@@ -175,19 +197,19 @@ CControlAPI::CControlAPI(CNeutrinoAPI *_NeutrinoAPI)
 	NeutrinoAPI = _NeutrinoAPI;
 }
 //-----------------------------------------------------------------------------
-void CControlAPI::init(CyhookHandler *hh)
+/* The plugin folders only. The web folder, the override folder and the
+   scripts/ below them used to be searched first, for the scripts the
+   template pages ran; those pages are gone, and a script put where the
+   web server serves files is no longer one this route runs. */
+void CControlAPI::init(CyhookHandler *)
 {
 	if(PLUGIN_DIRS[0].empty())
-	{	// given in nhttpd.conf
-		PLUGIN_DIRS[0]=PLUGIN_DIRS[1]=hh->WebserverConfigList["WebsiteMain.override_directory"];
-		PLUGIN_DIRS[1].append("/scripts");
-		PLUGIN_DIRS[2]=PLUGIN_DIRS[3]=hh->WebserverConfigList["WebsiteMain.directory"];
-		PLUGIN_DIRS[3].append("/scripts");
-		PLUGIN_DIRS[4]=GAMESDIR;
-		PLUGIN_DIRS[5]=settingsText(g_settings.plugin_hdd_dir);
-		PLUGIN_DIRS[6]=PLUGINDIR_MNT;
-		PLUGIN_DIRS[7]=PLUGINDIR_VAR;
-		PLUGIN_DIRS[8]=PLUGINDIR;
+	{
+		PLUGIN_DIRS[0]=GAMESDIR;
+		PLUGIN_DIRS[1]=settingsText(g_settings.plugin_hdd_dir);
+		PLUGIN_DIRS[2]=PLUGINDIR_MNT;
+		PLUGIN_DIRS[3]=PLUGINDIR_VAR;
+		PLUGIN_DIRS[4]=PLUGINDIR;
 	}
 }
 
@@ -227,7 +249,7 @@ const CControlAPI::TyCgiCall CControlAPI::yCgiCallList[]=
 	{"info",		&CControlAPI::InfoCGI,			"text/plain"},
 	{"boxinfo",		&CControlAPI::BoxInfoCGI,		"text/plain"},
 	{"osinfo",		&CControlAPI::OsInfoCGI,		"text/plain"},
-	{"version",		&CControlAPI::VersionCGI,		""},
+	{"version",		&CControlAPI::VersionCGI,		"text/plain"},
 	{"reloadsetup",		&CControlAPI::ReloadNeutrinoSetupCGI,	""},
 	{"reloadplugins",	&CControlAPI::ReloadPluginsCGI,		""},
 	{"reloadchannels",	&CControlAPI::ReloadChannelsCGI,	""},
@@ -863,7 +885,7 @@ void CControlAPI::MessageCGI(CyhookHandler *hh)
 		message += hh->ParamList["timeout"];
 	}
 
-	if (coreapi::osd::message(kind, message).ok())
+	if (coreapi::osd::oldPagesMessage(kind, message).ok())
 		hh->SendOk();
 	else
 		hh->SendError();
@@ -879,7 +901,7 @@ void CControlAPI::InfoCGI(CyhookHandler *hh)
 		if (hh->ParamList["1"] == "streaminfo")		// print streaminfo
 			SendStreamInfo(hh);
 		else if (hh->ParamList["1"] == "version")	// send version file
-			hh->SendFile(getVersionInfoPath());
+			sendVersionInfo(hh);
 		else if (hh->ParamList["1"] == "httpdversion")	// print httpd version typ (just for compatibility)
 			hh->Write("3");
 		else if (hh->ParamList["1"] == "nhttpd_version")// print nhttpd version
@@ -1054,35 +1076,30 @@ void CControlAPI::RCEmCGI(CyhookHandler *hh)
 	if (!hh->ParamList["repeat"].empty())
 		repeat = atoi(hh->ParamList["repeat"].c_str());
 #endif
-#if 1
 	int evd = open(RC_DEVICE, O_RDWR);
 	if (evd < 0)
 		evd = open(RC_DEVICE_FALLBACK, O_RDWR);
-	if (evd < 0) {
-		perror("opening " RC_DEVICE " failed");
-		hh->SendError();
-		return;
-	}
-	sendcode = g_RCInput->translateRevert(sendcode);
-	if (rc_send(evd, sendcode, KEY_PRESSED) < 0) {
-		perror("writing 'KEY_PRESSED' event failed");
-		hh->SendError();
+
+	if (evd >= 0) {
+		sendcode = g_RCInput->translateRevert(sendcode);
+		if (rc_send(evd, sendcode, KEY_PRESSED) < 0) {
+			perror("writing 'KEY_PRESSED' event failed");
+			hh->SendError();
+			close(evd);
+			return;
+		}
+		rc_sync(evd);
+		if (rc_send(evd, sendcode, KEY_RELEASED) < 0) {
+			perror("writing 'KEY_RELEASED' event failed");
+			hh->SendError();
+			close(evd);
+			return;
+		}
+		rc_sync(evd);
 		close(evd);
-		return;
+	} else {
+		g_RCInput->postMsg((neutrino_msg_t) sendcode, 0);
 	}
-	rc_sync(evd);
-	if (rc_send(evd, sendcode, KEY_RELEASED) < 0) {
-		perror("writing 'KEY_RELEASED' event failed");
-		hh->SendError();
-		close(evd);
-		return;
-	}
-	rc_sync(evd);
-	close(evd);
-#else
-	/* 0 == KEY_PRESSED in rcinput.cpp */
-	g_RCInput->postMsg((neutrino_msg_t) sendcode, 0);
-#endif
 	hh->SendOk();
 }
 //-----------------------------------------------------------------------------
@@ -2092,7 +2109,6 @@ void CControlAPI::SendFoundEvents(CyhookHandler *hh, bool xml_format)
 
 	std::string result ="";
 	std::string item = "";
-	t_channel_id channel_id;
 	CChannelEventList evtlist;
 
 	bool search_epginfo = (hh->ParamList["epginfo"] != "false");
@@ -2113,13 +2129,10 @@ void CControlAPI::SendFoundEvents(CyhookHandler *hh, bool xml_format)
 		hh->ParamList["bouquet"]
 	*/
 
-	std::vector<t_channel_id> v;
-	int channel_nr = CNeutrinoApp::getInstance()->channelList->getSize(); //unique channelList TV or Radio
-	for (int channel = 0; channel < channel_nr; channel++)
-	{
-	    channel_id =  CNeutrinoApp::getInstance()->channelList->getChannelFromIndex(channel)->getChannelID();
-	    v.push_back(channel_id);
-	}
+	/* The list objects belong to the main thread, which deletes and
+	   creates them again while this runs on a connection thread; the ids
+	   are a copy channelsInit() makes when it builds the lists. */
+	std::vector<t_channel_id> v = CNeutrinoApp::getInstance()->getActiveListChannelIds();
 	std::map<t_channel_id, t_channel_id> ch_id_map;
 	std::vector<t_channel_id>::iterator it;
 	for (it = v.begin(); it != v.end(); ++it)
@@ -2133,16 +2146,17 @@ void CControlAPI::SendFoundEvents(CyhookHandler *hh, bool xml_format)
 	{
 		std::map<t_channel_id, t_channel_id>::iterator map_it;
 		CChannelEventList::iterator e;
-		for (e = evtlist.begin(); e != evtlist.end(); ++e)
+		for (e = evtlist.begin(); e != evtlist.end(); )
 		{
 			map_it = ch_id_map.find(e->channelID);
 			if (map_it != ch_id_map.end())
 			{
 				e->channelID = map_it->second;//map channelID48 to channelID
+				++e;
 			}
 			else
 			{
-				evtlist.erase(e--);// remove event for not found channels in channelList
+				e = evtlist.erase(e);// remove event for not found channels in channelList
 			}
 		}
 	}
@@ -2168,9 +2182,13 @@ void CControlAPI::SendFoundEvents(CyhookHandler *hh, bool xml_format)
 
 			t_channel_id chan_id = eventIterator->channelID;
 			t_channel_id epg_id = chan_id;
-			CZapitChannel * ch = CServiceManager::getInstance()->FindChannel(chan_id);
-			if (ch)
-				epg_id = ch->getEpgID();
+			{
+				/* zapit changes the channel map under this lock */
+				CServiceManager::ChannelGuard guard;
+				CZapitChannel * ch = CServiceManager::getInstance()->FindChannel(chan_id);
+				if (ch)
+					epg_id = ch->getEpgID();
+			}
 
 			struct tm *tmStartZeit = localtime(&eventIterator->startTime);
 			item.clear();
@@ -2317,9 +2335,9 @@ void CControlAPI::EpgCGI(CyhookHandler *hh)
 	else if (!hh->ParamList["eventid2fsk"].empty()) {
 		if (!hh->ParamList["starttime"].empty()) {
 			uint64_t epgid = 0;
-			time_t starttime = 0;
 			sscanf(hh->ParamList["fskid"].c_str(), "%" SCNu64 "", &epgid);
-			sscanf(hh->ParamList["starttime"].c_str(), "%lld", reinterpret_cast<long long*>(&starttime));
+			// Use strtoll for portable time_t parsing (avoids type mismatch on 32-bit systems)
+			time_t starttime = (time_t) strtoll(hh->ParamList["starttime"].c_str(), NULL, 10);
 			CEPGData longepg;
 			if (CEitManager::getInstance()->getEPGid(epgid, starttime, &longepg)) {
 				hh->printf("%u\n", longepg.fsk);
@@ -2361,7 +2379,7 @@ void CControlAPI::EpgCGI(CyhookHandler *hh)
 //-----------------------------------------------------------------------------
 void CControlAPI::VersionCGI(CyhookHandler *hh)
 {
-	hh->SendFile(getVersionInfoPath());
+	sendVersionInfo(hh);
 }
 //-----------------------------------------------------------------------------
 void CControlAPI::ReloadNeutrinoSetupCGI(CyhookHandler *hh)
@@ -2379,8 +2397,19 @@ void CControlAPI::ReloadPluginsCGI(CyhookHandler *hh)
 	hh->SendOk();
 }
 
+/* What a bouquet command answers while the box edits or reloads its bouquets:
+   the command changes nothing then (coreapi::editgate). */
+static const char kBouquetsEdited[] = "the box is editing or reloading its bouquets";
+
 void CControlAPI::ReloadChannelsCGI(CyhookHandler *hh)
 {
+	coreapi::channels::BouquetWrite write;
+	if (!write.admitted())
+	{
+		hh->SendError(kBouquetsEdited);
+		return;
+	}
+	coreapi::channels::BouquetWrite::markSent();
 	if(hh->ParamList["hardreload"].empty())
 		CServiceManager::getInstance()->SaveServices(true, true);
 	if (g_bouquetManager)
@@ -2403,6 +2432,11 @@ void CControlAPI::ScreenshotCGI(CyhookHandler *hh)
 		enableVideo = false;
 	if(!hh->ParamList["name"].empty())
 		filename = hh->ParamList["name"];
+	// a name and not a path: the picture stays in /tmp, where it is read
+	if (!screenshotNameOk(filename)) {
+		hh->SendError();
+		return;
+	}
 
 	CScreenShot * screenshot = new CScreenShot("/tmp/" + filename + ".png", (CScreenShot::screenshot_format_t)0 /*PNG*/);
 	if(screenshot){
@@ -2424,19 +2458,23 @@ void CControlAPI::GlcdScreenshotCGI(CyhookHandler *hh)
 
 	if(!hh->ParamList["name"].empty())
 		filename = hh->ParamList["name"];
+	if (!screenshotNameOk(filename)) {
+		hh->SendError();
+		return;
+	}
 
 	filename = "/tmp/" + filename + ".png";
 
-	cGLCD *cglcd = cGLCD::getInstance();
-	if (cglcd) {
-		if (cglcd->dumpBuffer((uint32_t*)cglcd->bitmap->Data(), cGLCD::PNG, filename.c_str()))
-			hh->SendOk();
-		else
-			hh->SendError();
-	}
+	/* Never made by a request, and written by the display's own call, which
+	   keeps it from being deleted meanwhile. */
+	if (cGLCD::displayReady() && cGLCD::dumpDisplay(cGLCD::PNG, filename.c_str()))
+		hh->SendOk();
+	else
+		hh->SendError();
 }
 #endif
 
+//-----------------------------------------------------------------------------
 //-----------------------------------------------------------------------------
 void CControlAPI::ZaptoCGI(CyhookHandler *hh)
 {
@@ -3462,8 +3500,15 @@ void CControlAPI::doNewTimer(CyhookHandler *hh)
 //-------------------------------------------------------------------------
 void CControlAPI::setBouquetCGI(CyhookHandler *hh)
 {
+	coreapi::channels::BouquetWrite write;
+	if (!write.admitted())
+	{
+		hh->SendError(kBouquetsEdited);
+		return;
+	}
 	if (!hh->ParamList["selected"].empty()) {
 		int selected = atoi(hh->ParamList["selected"].c_str());
+		coreapi::channels::BouquetWrite::markSent();
 		if(hh->ParamList["action"].compare("hide") == 0)
 			NeutrinoAPI->Zapit->setBouquetHidden(selected - 1,true);
 		else if(hh->ParamList["action"].compare("show") == 0)
@@ -3483,6 +3528,13 @@ void CControlAPI::saveBouquetCGI(CyhookHandler *hh)
 	/* The answer stays "ok" whatever became of the files, as this layer's
 	   answers are held byte for byte to what it always gave; the failure is
 	   only logged. */
+	coreapi::channels::BouquetWrite write;
+	if (!write.admitted())
+	{
+		hh->SendError(kBouquetsEdited);
+		return;
+	}
+	coreapi::channels::BouquetWrite::markSent();
 	if (!NeutrinoAPI->Zapit->saveBouquets())
 		printf("[controlapi] saving the bouquet files failed\n");
 	NeutrinoAPI->UpdateBouquets();
@@ -3491,11 +3543,18 @@ void CControlAPI::saveBouquetCGI(CyhookHandler *hh)
 //-------------------------------------------------------------------------
 void CControlAPI::moveBouquetCGI(CyhookHandler *hh)
 {
+	coreapi::channels::BouquetWrite write;
+	if (!write.admitted())
+	{
+		hh->SendError(kBouquetsEdited);
+		return;
+	}
 	if (!hh->ParamList["selected"].empty() && (
 				hh->ParamList["action"] == "up" ||
 				hh->ParamList["action"] == "down"))
 	{
 		int selected = atoi(hh->ParamList["selected"].c_str());
+		coreapi::channels::BouquetWrite::markSent();
 		if (hh->ParamList["action"] == "up") {
 			NeutrinoAPI->Zapit->moveBouquet(selected - 1, (selected - 1) - 1);
 			selected--;
@@ -3511,8 +3570,15 @@ void CControlAPI::moveBouquetCGI(CyhookHandler *hh)
 //-------------------------------------------------------------------------
 void CControlAPI::deleteBouquetCGI(CyhookHandler *hh)
 {
+	coreapi::channels::BouquetWrite write;
+	if (!write.admitted())
+	{
+		hh->SendError(kBouquetsEdited);
+		return;
+	}
 	if (!hh->ParamList["selected"].empty()) {
 		int selected = atoi(hh->ParamList["selected"].c_str());
+		coreapi::channels::BouquetWrite::markSent();
 		NeutrinoAPI->Zapit->deleteBouquet(selected - 1);
 		hh->SendOk();
 	}
@@ -3522,11 +3588,18 @@ void CControlAPI::deleteBouquetCGI(CyhookHandler *hh)
 //-------------------------------------------------------------------------
 void CControlAPI::addBouquetCGI(CyhookHandler *hh)
 {
+	coreapi::channels::BouquetWrite write;
+	if (!write.admitted())
+	{
+		hh->SendError(kBouquetsEdited);
+		return;
+	}
 	if (!hh->ParamList["name"].empty())
 	{
 		std::string tmp = hh->ParamList["name"];
 		if (NeutrinoAPI->Zapit->existsBouquet(tmp.c_str()) == -1)
 		{
+			coreapi::channels::BouquetWrite::markSent();
 			NeutrinoAPI->Zapit->addBouquet(tmp.c_str());
 			hh->SendOk();
 		}
@@ -3537,12 +3610,19 @@ void CControlAPI::addBouquetCGI(CyhookHandler *hh)
 //-------------------------------------------------------------------------
 void CControlAPI::renameBouquetCGI(CyhookHandler *hh)
 {
+	coreapi::channels::BouquetWrite write;
+	if (!write.admitted())
+	{
+		hh->SendError(kBouquetsEdited);
+		return;
+	}
 	if (!hh->ParamList["selected"].empty())
 	{
 		if (!hh->ParamList["nameto"].empty())
 		{
 			if (NeutrinoAPI->Zapit->existsBouquet((hh->ParamList["nameto"]).c_str()) == -1)
 			{
+				coreapi::channels::BouquetWrite::markSent();
 				NeutrinoAPI->Zapit->renameBouquet(atoi(hh->ParamList["selected"].c_str()) - 1, hh->ParamList["nameto"].c_str());
 				hh->SendOk();
 				return;
@@ -3554,9 +3634,16 @@ void CControlAPI::renameBouquetCGI(CyhookHandler *hh)
 //-------------------------------------------------------------------------
 void CControlAPI::changeBouquetCGI(CyhookHandler *hh)
 {
+	coreapi::channels::BouquetWrite write;
+	if (!write.admitted())
+	{
+		hh->SendError(kBouquetsEdited);
+		return;
+	}
 	if (!(hh->ParamList["selected"].empty()))
 	{
 		int selected = atoi(hh->ParamList["selected"].c_str());
+		coreapi::channels::BouquetWrite::markSent();
 		CZapitClient::BouquetChannelList BChannelList;
 		NeutrinoAPI->Zapit->getBouquetChannels(selected - 1, BChannelList, CZapitClient::MODE_CURRENT, true);
 		CZapitClient::BouquetChannelList::iterator channels = BChannelList.begin();

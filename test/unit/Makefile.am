@@ -42,6 +42,7 @@ AM_CPPFLAGS = \
 	-DCOREAPI_PHASE_SEAMS_FILE='"$(srcdir)/scan/apply-phase-seams.txt"' \
 	-DNI_WEB_OLD_CONF='"$(top_srcdir)/src/httpd/nhttpd.conf.in"' \
 	-DNI_WEB_PAGE_DIR='"$(top_srcdir)/data/ni-web"' \
+	-DCOREAPI_LANGUAGE_TABLE='"$(top_srcdir)/data/iso-codes/iso-639.tab"' \
 	-DNI_WEB_OPENAPI_DUMP='"$(abs_builddir)/openapi.json"' \
 	@MHD_CFLAGS@ \
 	@HWLIB_CFLAGS@
@@ -124,6 +125,15 @@ MCP_TEST_SOURCES = \
 	$(OAUTH_TESTS) \
 	$(MCP_GROUP_TESTS)
 
+# The UPnP client is only built with --enable-upnp.
+UPNP_TEST_SOURCES = \
+	lib/libupnpclient/test_upnpclient.cpp
+
+if ENABLE_UPNP
+UPNP_TESTS = $(UPNP_TEST_SOURCES)
+UPNP_LIBS = $(top_builddir)/lib/libupnpclient/libupnpclient.a
+endif
+
 if ENABLE_MCP
 MCP_TESTS = $(MCP_TEST_SOURCES)
 AM_CPPFLAGS += -DCOREAPI_COUNTS_OVERLAY='"$(srcdir)/support/counts-mcp.txt"'
@@ -136,8 +146,12 @@ coreapi_tests_SOURCES = \
 	coreapi/test_archive.cpp \
 	coreapi/test_playback.cpp \
 	coreapi/test_result.cpp \
+	coreapi/test_editgate.cpp \
 	lib/connection/test_basicclient.cpp \
+	lib/libconfigfile/test_configfile.cpp \
 	lib/libnet/test_defaultroute.cpp \
+	lib/libmd5sum/test_md5.cpp \
+	lib/sectionsdclient/test_channelevent.cpp \
 	coreapi/test_channelsource.cpp \
 	zapit/test_zapitchannel_copy.cpp \
 	coreapi/test_channelstreams.cpp \
@@ -146,9 +160,26 @@ coreapi_tests_SOURCES = \
 	zapit/test_unicable_check.cpp \
 	zapit/test_zapitclient_getpids.cpp \
 	zapit/test_zapitclient_bouquetwrite.cpp \
+	zapit/test_zapitclient_await.cpp \
+	zapit/test_livetp.cpp \
 	system/test_atomicfile.cpp \
+	system/test_heldmessages.cpp \
+	system/test_name_ending.cpp \
+	system/test_listedfetch.cpp \
+	system/test_download_whole.cpp \
+	system/test_typedname.cpp \
+	system/test_screenshotname.cpp \
+	system/test_plugincfgname.cpp \
+	system/test_safemkdir.cpp \
+	system/test_fileext.cpp \
+	system/test_shellword.cpp \
+	system/test_recordname.cpp \
 	driver/test_postmsg.cpp \
+	driver/test_eventframe.cpp \
 	driver/test_tsaudiotype.cpp \
+	driver/test_streamformat.cpp \
+	driver/test_recordtuner.cpp \
+	driver/test_keyrepeat.cpp \
 	coreapi/test_eventbus.cpp \
 	coreapi/test_messagebridge.cpp \
 	coreapi/test_channels.cpp \
@@ -169,11 +200,14 @@ coreapi_tests_SOURCES = \
 	system/test_httptool.cpp \
 	system/test_remotetimer.cpp \
 	timerd/test_timerwake.cpp \
+	timerd/test_timerepg.cpp \
 	lib/timerdclient/test_timerdannounce.cpp \
+	lib/timerdclient/test_timerdclient.cpp \
 	coreapi/test_storage.cpp \
 	coreapi/test_storagedisks.cpp \
 	coreapi/test_shelltable.cpp \
 	coreapi/test_daemons.cpp \
+	coreapi/test_hbbtv.cpp \
 	coreapi/test_update.cpp \
 	coreapi/test_settingssource.cpp \
 	coreapi/test_settings.cpp \
@@ -200,6 +234,8 @@ coreapi_tests_SOURCES = \
 	coreapi/test_apply_osd.cpp \
 	gui/test_settingactive.cpp \
 	gui/test_settingfollow.cpp \
+	gui/test_yaftreap.cpp \
+	eitd/test_dvbstring.cpp \
 	httpd/test_server.cpp \
 	support/test_httpclient.cpp \
 	coreapi/test_httpstatus.cpp \
@@ -220,7 +256,6 @@ coreapi_tests_SOURCES = \
 	httpd/compat/test_compat_serializer.cpp \
 	httpd/compat/test_compat_query.cpp \
 	httpd/compat/test_compat_hook.cpp \
-	httpd/compat/test_compat_legacyconfig.cpp \
 	httpd/compat/test_compat_mount.cpp \
 	httpd/compat/test_compat_levels.cpp \
 	httpd/compat/test_compat_usage.cpp \
@@ -230,6 +265,7 @@ coreapi_tests_SOURCES = \
 	coreapi/test_requesthost.cpp \
 	httpd/test_xmltv.cpp \
 	coreapi/test_logos.cpp \
+	coreapi/test_picturestart.cpp \
 	coreapi/test_channelreload.cpp \
 	coreapi/test_rawconfig.cpp \
 	coreapi/test_infoicons.cpp \
@@ -237,6 +273,7 @@ coreapi_tests_SOURCES = \
 	httpd/test_webtv.cpp \
 	httpd/test_byterange.cpp \
 	$(MCP_TESTS) \
+	$(UPNP_TESTS) \
 	coreapi/test_browserplay.cpp \
 	coreapi/test_browserstream.cpp \
 	coreapi/test_storagefile.cpp \
@@ -252,6 +289,7 @@ coreapi_tests_SOURCES = \
 	support/answers.cpp \
 	support/parts.cpp \
 	support/parts.h \
+	support/fetchserver.cpp \
 	support/helperstubs.cpp
 
 # The channel object is linked rather than reimplemented, so a change to its copy
@@ -262,6 +300,9 @@ coreapi_tests_SOURCES = \
 # of them is reached because nothing here calls the install function each defines.
 # settingssource_real.o is the one adapter that is driven: it needs the program's
 # settings struct and a table, both of which a case builds.
+# recordtuner.o is what a recording decides about the live frontend, plain code
+# over values read off the box, linked so the cases drive the object the
+# program runs.
 # rcinput.o carries the message queue under test; abstime.o is the only object it
 # needs besides the stubs in test_postmsg.cpp. commandsink_real.o comes out of the
 # archive with it, which is why that adapter lives in a file of its own.
@@ -275,7 +316,13 @@ coreapi_tests_SOURCES = \
 # remotetimer.o is what the timer screen asks another box's API with, driven the
 # same way: what it sends, how it logs in when the other end refuses, and how it
 # reads a list back are all visible only from the other side of a socket.
-# timerwake.o is the one object of the timer daemon that links on its own.
+# timerwake.o is one object of the timer daemon that links on its own;
+# timerepg.o, the moment a recording's guide event is looked up at, is the other.
+# reap.o is how the terminal collects its own child, linked so the cases
+# drive the object the program runs; it needs nothing but the C library.
+# edvbstring.o is the conversion of DVB text to UTF-8, plain code over its own
+# tables, linked likewise. Where the Freesat guide is built in, it calls the
+# decoder in SIutils.o, which needs nothing but the C library either.
 # helpers.o carries the spawn helper the shipped program uses, so the case that
 # pins what it does with an ampersand drives that object and not a copy. debug.o,
 # the json archive and the network library are what it needs besides;
@@ -298,24 +345,35 @@ coreapi_tests_SOURCES = \
 # the connection library after it.
 # The network library answers the address an interface choice shows and the
 # host name and default route helpers.o reads.
-# libutil answers the pseudo terminal helpers.o opens; a C library before 2.34
-# keeps it outside libc.
+# libutil answers the pseudo terminal helpers.o opens, and libdl answers
+# dlsym(), by which cases reach the real fork(), open() and fchmod() behind
+# their stand-ins; glibc before 2.34 keeps both outside libc.
+# The UPnP client parses its answers with the XML tree library, so it comes
+# before that.
 coreapi_tests_LDADD = \
 	$(top_builddir)/src/httpd/libhttpd.a \
 	$(top_builddir)/src/coreapi/libcoreapi.a \
+	$(UPNP_LIBS) \
 	$(top_builddir)/lib/xmltree/libxmltree.a \
 	$(top_builddir)/src/system/helpers.o \
 	$(top_builddir)/src/system/httptool.o \
 	$(top_builddir)/src/system/remotetimer.o \
+	$(top_builddir)/src/system/recordname.o \
+	$(top_builddir)/src/gui/widget/yaft/reap.o \
+	$(top_builddir)/src/eitd/edvbstring.o \
+	$(top_builddir)/src/eitd/SIutils.o \
 	$(top_builddir)/src/timerd/timerwake.o \
+	$(top_builddir)/src/timerd/timerepg.o \
 	$(top_builddir)/src/system/debug.o \
 	$(top_builddir)/lib/jsoncpp/libjsoncpp.a \
 	$(top_builddir)/src/zapit/channel.o \
 	$(top_builddir)/src/zapit/fbc.o \
+	$(top_builddir)/src/zapit/livetp.o \
 	$(top_builddir)/src/zapit/client/libzapitclient.a \
 	$(top_builddir)/src/driver/rcinput.o \
 	$(top_builddir)/src/driver/abstime.o \
 	$(top_builddir)/src/driver/tsaudiotype.o \
+	$(top_builddir)/src/driver/recordtuner.o \
 	$(top_builddir)/lib/libmd5sum/libmd5sum.a \
 	$(top_builddir)/lib/libconfigfile/libconfigfile.a \
 	$(top_builddir)/lib/timerdclient/libtimerdclient.a \
@@ -329,6 +387,7 @@ coreapi_tests_LDADD = \
 	-ljpeg \
 	-lz \
 	-lutil \
+	-ldl \
 	-lpthread
 
 # The cases mostly wait on timeouts rather than compute, so the suite runs as
@@ -356,7 +415,7 @@ whole.log: $(PART_TESTS:.part=.log)
 $(PART_TESTS) whole.merge:
 	@: > $@
 
-EXTRA_DIST = support/catch.hpp support/fakes.h support/phaseenv.h support/phasefakes.h support/phaseseams.inc support/fakevideo.h support/fakeaudio.h support/fakececlink.h scan/apply-phase-seams.txt support/conditions.h support/rcfixture.h support/counts.h support/answers.h support/counts.txt support/counts-mcp.txt support/part-seconds.txt support/httpclient.h support/fakemisc.h support/fakesectionsd.h support/fakerc.h support/fakelocalization.h support/applytest.h support/fakeci.h support/fakeservices.h support/fakeupdate.h support/fakeplugins.h support/fakeweather.h support/fakelcd4l.h support/fakevfd.h support/fakeglcd.h support/fakeosd.h support/boundedrows.h support/fakerecordconfig.h support/fakehdd.h support/fakewebchannels.h \
+EXTRA_DIST = support/catch.hpp support/fakes.h support/fetchserver.h support/phaseenv.h support/phasefakes.h support/phaseseams.inc support/fakevideo.h support/fakeaudio.h support/fakececlink.h scan/apply-phase-seams.txt support/conditions.h support/rcfixture.h support/counts.h support/answers.h support/counts.txt support/counts-mcp.txt support/part-seconds.txt support/httpclient.h support/fakemisc.h support/fakesectionsd.h support/fakerc.h support/fakelocalization.h support/applytest.h support/fakeci.h support/fakeservices.h support/fakeupdate.h support/fakeplugins.h support/fakeweather.h support/fakelcd4l.h support/fakevfd.h support/fakeglcd.h support/fakeosd.h support/boundedrows.h support/fakerecordconfig.h support/fakehdd.h support/fakewebchannels.h \
 	scan/extract-enum.sh support/merge-counts.sh \
 	scan/check-hook.sh scan/check-fieldtypes.sh \
 	scan/check-hardware.sh scan/pastes.awk scan/fixtures/pastes scan/check-cecmodes.sh scan/check-denominator.sh \
@@ -364,8 +423,35 @@ EXTRA_DIST = support/catch.hpp support/fakes.h support/phaseenv.h support/phasef
 	scan/check-legacybridge-order.sh scan/check-legacy-levels.sh \
 	scan/check-server-credentials.sh scan/check-legacy-bodygate.sh \
 	scan/check-channellist-invalidation.sh \
+	scan/check-lock-counts-rebuilt.sh \
+	scan/check-webtv-age.sh \
+	scan/check-locale-work.sh \
+	scan/check-button-label-defaults.sh \
+	scan/check-timerd-response-zeroed.sh \
+	scan/check-timerd-config-copies.sh \
+	scan/check-erase-decrement.sh \
+	scan/check-script-screenshot.sh \
+	scan/check-listed-guides.sh \
+	scan/check-timer-stop-saved.sh \
+	scan/check-record-shutdown.sh \
+	scan/check-timer-epgid.sh \
+	scan/check-live-displaced.sh \
+	scan/check-record-tuner.sh \
+	scan/check-xmltv-auto-lock.sh \
+	scan/check-parental-ui.sh \
+	scan/check-version-answers.sh \
+	scan/check-list-reader-threads.sh scan/block.awk \
+	scan/check-bedit-leave.sh \
+	scan/check-wire-arms-top-level.sh \
+	scan/check-script-menu-params.sh \
+	scan/check-channelsinit-hold.sh \
+	scan/assigned-lists.awk \
+	scan/check-web-channel-lists.sh \
+	scan/check-timerd-receive-checked.sh \
 	scan/check-bouquet-rename.sh scan/check-zapit-write-checked.sh \
+	scan/check-opkg-menu-items.sh \
 	scan/check-locale-catalog.sh \
+	scan/check-locale-work.sh \
 	scan/check-python-module-surface.sh scan/fixtures/python-import-unknown.py \
 	scan/fixtures/python-import-unknown-bracketed.py \
 	scan/check-bouquet-save-atomic.sh \
@@ -481,7 +567,7 @@ settings-locales.txt: FORCE
 # The hardware libraries are read beside the tree's own source, because a screen
 # states a choice under a name one of them declares.
 settings-choices.txt: FORCE
-	@$(SHELL) $(srcdir)/scan/extract-choices.sh $(top_srcdir)/src $(top_srcdir)/lib > $@.tmp && mv -f $@.tmp $@ || { rm -f $@.tmp $@; exit 1; }
+	@$(SHELL) $(srcdir)/scan/extract-choices.sh $(top_srcdir)/src $(top_srcdir)/lib $(STB_HAL_CST) > $@.tmp && mv -f $@.tmp $@ || { rm -f $@.tmp $@; exit 1; }
 
 # The label the screens state beside a setting they offer as neither a range nor
 # a table of choices, which is what the two scans above cannot reach.
@@ -506,6 +592,17 @@ $(top_builddir)/src/tools/rcsim.h:
 openapi.json: FORCE
 	@$(MAKE) $(AM_MAKEFLAGS) -C $(top_builddir)/src/httpd openapi.json >/dev/null
 	@cp -f $(top_builddir)/src/httpd/openapi.json $@.tmp && mv -f $@.tmp $@ || { rm -f $@.tmp $@; exit 1; }
+
+# The program's objects among the cases' inputs are made by the directory
+# that builds the program, with the program's flags. Left to make's built-in
+# rule, one whose source changed would be compiled here, with the flags of the
+# cases and their include paths, and the program would link that object too.
+# The source as a prerequisite keeps the rule to objects that have one, so
+# make finds no way through it to an archive.
+$(top_builddir)/src/%.o: $(top_srcdir)/src/%.cpp FORCE
+	@$(MAKE) $(AM_MAKEFLAGS) -C $(@D) $(@F)
+$(top_builddir)/src/%.o: $(top_srcdir)/src/%.c FORCE
+	@$(MAKE) $(AM_MAKEFLAGS) -C $(@D) $(@F)
 
 FORCE:
 .PHONY: FORCE
@@ -552,8 +649,33 @@ SCAN_CHECKS = \
 	scan-locale-fixed-text \
 	scan-callback-boundary \
 	scan-channellist-invalidation \
+	scan-lock-counts-rebuilt \
+	scan-webtv-age \
+	scan-locale-work \
+	scan-button-label-defaults \
+	scan-timerd-response-zeroed \
+	scan-timerd-config-copies \
+	scan-erase-decrement \
+	scan-script-screenshot \
+	scan-listed-guides \
+	scan-timer-stop-saved \
+	scan-record-shutdown \
+	scan-timer-epgid \
+	scan-live-displaced \
+	scan-record-tuner \
+	scan-xmltv-auto-lock \
+	scan-parental-ui \
+	scan-version-answers \
+	scan-list-reader-threads \
+	scan-bedit-leave \
+	scan-wire-arms-top-level \
+	scan-script-menu-params \
+	scan-channelsinit-hold \
+	scan-web-channel-lists \
+	scan-timerd-receive-checked \
 	scan-bouquet-rename \
 	scan-zapit-write-checked \
+	scan-opkg-menu-items \
 	scan-bouquet-save-atomic \
 	scan-access-store \
 	scan-mute-source \
@@ -584,7 +706,7 @@ scan-sources:
 		case " $(MCP_TEST_SOURCES) " in *" $$f "*) ;; *) echo $$f;; esac; done`; \
 	test -z "$$stray" || { echo "not in MCP_TEST_SOURCES: $$stray" >&2; exit 1; }
 	@orphan=`cd $(srcdir) && find . -name 'test_*.cpp' | sed 's|^\./||' | sort | while read f; do \
-		case " $(coreapi_tests_SOURCES) $(MCP_TEST_SOURCES) " in *" $$f "*) ;; *) echo $$f;; esac; done`; \
+		case " $(coreapi_tests_SOURCES) $(MCP_TEST_SOURCES) $(UPNP_TEST_SOURCES) " in *" $$f "*) ;; *) echo $$f;; esac; done`; \
 	test -z "$$orphan" || { echo "not in coreapi_tests_SOURCES: $$orphan" >&2; exit 1; }
 
 scan-hook:
@@ -610,13 +732,14 @@ scan-fieldtypes:
 
 # A table may name a constant of the hardware library, and the coolstream
 # library is not the one this build was configured with, so its headers are
-# named here for the compilations that define its hardware. They come last:
-# every other compilation finds its own library's headers first. The scan asks
-# only whether a row compiles, so one of the two series stands for both.
+# named here for the compilations that define its hardware. The script puts them
+# first there and nowhere else: some carry names libstb-hal has too. The scan
+# asks only whether a row compiles, so one of the two series stands for both
+# (libstb-hal's headers take hd2 without BOXMODEL_CST_HD1).
 scan-hardware:
-	@$(SHELL) $(srcdir)/scan/check-hardware.sh "$(CXX)" $(top_builddir)/config.h $(top_srcdir)/src/coreapi/settings \
-		$(DEFS) $(AM_CPPFLAGS) $(AM_CXXFLAGS) -I$(top_srcdir)/src/coreapi \
-		-I$(top_srcdir)/lib/hardware/coolstream/hd2/libcoolstream -I$(top_srcdir)/lib/hardware/coolstream
+	@CST_CPPFLAGS="-I$(STB_HAL_CST)/hd2" \
+		$(SHELL) $(srcdir)/scan/check-hardware.sh "$(CXX)" $(top_builddir)/config.h $(top_srcdir)/src/coreapi/settings \
+		$(DEFS) $(AM_CPPFLAGS) $(AM_CXXFLAGS) -I$(top_srcdir)/src/coreapi
 	@test -z "`awk -f $(srcdir)/scan/pastes.awk $(srcdir)/scan/fixtures/pastes/cannot.h`" \
 		|| { echo "pastes.awk names a paste that cannot spell a build condition" >&2; exit 1; }
 	@for d in PASTE_PREFIX PASTE_SUFFIX PASTE_BOTH PASTE_SPLIT PASTE_QUOTED; do \
@@ -743,11 +866,86 @@ scan-callback-boundary:
 scan-channellist-invalidation:
 	@$(SHELL) $(srcdir)/scan/check-channellist-invalidation.sh $(top_srcdir)
 
+scan-lock-counts-rebuilt:
+	@$(SHELL) $(srcdir)/scan/check-lock-counts-rebuilt.sh $(top_srcdir)
+
+scan-webtv-age:
+	@$(SHELL) $(srcdir)/scan/check-webtv-age.sh $(top_srcdir)
+
+scan-locale-work:
+	@$(SHELL) $(srcdir)/scan/check-locale-work.sh $(top_srcdir)
+
+scan-button-label-defaults:
+	@$(SHELL) $(srcdir)/scan/check-button-label-defaults.sh $(top_srcdir)
+
+scan-timerd-response-zeroed:
+	@$(SHELL) $(srcdir)/scan/check-timerd-response-zeroed.sh $(top_srcdir)
+
+scan-timerd-config-copies:
+	@$(SHELL) $(srcdir)/scan/check-timerd-config-copies.sh $(top_srcdir)
+
+scan-erase-decrement:
+	@$(SHELL) $(srcdir)/scan/check-erase-decrement.sh $(top_srcdir)
+
+scan-script-screenshot:
+	@$(SHELL) $(srcdir)/scan/check-script-screenshot.sh $(top_srcdir)
+
+scan-listed-guides:
+	@$(SHELL) $(srcdir)/scan/check-listed-guides.sh $(top_srcdir)
+
+scan-timer-stop-saved:
+	@$(SHELL) $(srcdir)/scan/check-timer-stop-saved.sh $(top_srcdir)
+
+scan-record-shutdown:
+	@$(SHELL) $(srcdir)/scan/check-record-shutdown.sh $(top_srcdir)
+
+scan-timer-epgid:
+	@$(SHELL) $(srcdir)/scan/check-timer-epgid.sh $(top_srcdir)
+
+scan-live-displaced:
+	@$(SHELL) $(srcdir)/scan/check-live-displaced.sh $(top_srcdir)
+
+scan-record-tuner:
+	@$(SHELL) $(srcdir)/scan/check-record-tuner.sh $(top_srcdir)
+
+scan-xmltv-auto-lock:
+	@$(SHELL) $(srcdir)/scan/check-xmltv-auto-lock.sh $(top_srcdir)
+
+scan-parental-ui:
+	@$(SHELL) $(srcdir)/scan/check-parental-ui.sh $(top_srcdir)
+
+scan-version-answers:
+	@$(SHELL) $(srcdir)/scan/check-version-answers.sh $(top_srcdir)
+
+scan-list-reader-threads:
+	@$(SHELL) $(srcdir)/scan/check-list-reader-threads.sh $(top_srcdir)
+
+scan-bedit-leave:
+	@$(SHELL) $(srcdir)/scan/check-bedit-leave.sh $(top_srcdir)
+
+scan-wire-arms-top-level:
+	@$(SHELL) $(srcdir)/scan/check-wire-arms-top-level.sh $(top_srcdir)
+
+scan-script-menu-params:
+	@$(SHELL) $(srcdir)/scan/check-script-menu-params.sh $(top_srcdir)
+
+scan-channelsinit-hold:
+	@$(SHELL) $(srcdir)/scan/check-channelsinit-hold.sh $(top_srcdir)
+
+scan-web-channel-lists:
+	@$(SHELL) $(srcdir)/scan/check-web-channel-lists.sh $(top_srcdir)
+
+scan-timerd-receive-checked:
+	@$(SHELL) $(srcdir)/scan/check-timerd-receive-checked.sh $(top_srcdir)
+
 scan-bouquet-rename:
 	@$(SHELL) $(srcdir)/scan/check-bouquet-rename.sh $(top_srcdir)
 
 scan-zapit-write-checked:
 	@$(SHELL) $(srcdir)/scan/check-zapit-write-checked.sh $(top_srcdir)
+
+scan-opkg-menu-items:
+	@$(SHELL) $(srcdir)/scan/check-opkg-menu-items.sh $(top_srcdir)
 
 scan-bouquet-save-atomic:
 	@$(SHELL) $(srcdir)/scan/check-bouquet-save-atomic.sh $(top_srcdir)

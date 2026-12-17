@@ -34,6 +34,7 @@ typedef struct
 {
 	PyObject_HEAD
 	CPyHourGlass *d;
+	PyObject *parent;	/* the window, held while this lives */
 } PyHourGlassObject;
 
 static PyTypeObject *hourglass_type = NULL;
@@ -72,7 +73,8 @@ PyObject *CPythonInstHourGlass::HourGlassNew(PyTypeObject *type, PyObject *args,
 	long interval = HG_AUTO_PAINT_INTERVAL;
 	pyLookupInt(kwds, "interval", interval);
 
-	CComponentsForm *parent_container = pyLookupParentForm(kwds, "parent");
+	PyObject *parent_window = NULL;
+	CComponentsForm *parent_container = pyLookupParentForm(kwds, "parent", &parent_window);
 
 	long shadow_mode = CC_SHADOW_OFF;
 	pyLookupInt(kwds, "shadow_mode", shadow_mode);
@@ -103,10 +105,12 @@ PyObject *CPythonInstHourGlass::HourGlassNew(PyTypeObject *type, PyObject *args,
 	if (self == NULL)
 	{
 		PyErr_Clear();
+		Py_XDECREF(parent_window);
 		return NULL;
 	}
 
 	self->d = new CPyHourGlass(pars);
+	self->parent = parent_window;
 	return (PyObject *)self;
 }
 
@@ -123,10 +127,12 @@ PyObject *CPythonInstHourGlass::HourGlassNewModule(PyObject * /*self*/, PyObject
 void CPythonInstHourGlass::HourGlassDelete(PyObject *self)
 {
 	PyHourGlassObject *o = (PyHourGlassObject *)self;
-	if (o->d != NULL && o->d->h != NULL)
-		o->d->h->kill();
+	/* An hourglass in a window belongs to the window's form, which may
+	 * still show it: ~ScriptHourglass takes only one without a form off
+	 * the screen and deletes it. */
 	delete o->d;
 	o->d = NULL;
+	Py_CLEAR(o->parent);
 	Py_TYPE(self)->tp_free(self);
 }
 

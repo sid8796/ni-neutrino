@@ -1,6 +1,6 @@
 # explicit defines for calendar version
 define(ver_major, 2026)
-define(ver_minor, 11)
+define(ver_minor, 12)
 # ver_micro counts commits since last tag. Set tag with 'git tag NI-YYYY.MM <commit>'
 define(ver_micro, m4_esyscmd([
 	GITTAG=$(git tag -l "NI-*" --sort=version:refname | tail -n1);
@@ -280,6 +280,15 @@ if test -z "$FREETYPE_LIBS" -a -z "$FREETYPE_CFLAGS"; then
 fi
 
 TUXBOX_APPS_LIB_PKGCONFIG(PNG,libpng)
+
+# WebP pictures in the picture viewer, where libwebp is there
+PKG_CHECK_MODULES([WEBP], [libwebp], [
+	AC_DEFINE(ENABLE_WEBP, 1, [decode WebP pictures with libwebp])
+	enable_webp=yes
+], [
+	enable_webp=no
+])
+AM_CONDITIONAL(ENABLE_WEBP, test "$enable_webp" = "yes")
 TUXBOX_APPS_LIB_PKGCONFIG(AVFORMAT,libavformat)
 TUXBOX_APPS_LIB_PKGCONFIG(AVCODEC,libavcodec)
 TUXBOX_APPS_LIB_PKGCONFIG(AVUTIL,libavutil)
@@ -311,11 +320,14 @@ AC_ARG_ENABLE(lcd,
 	AC_DEFINE(ENABLE_LCD, 1, [enable internal lcd support]))
 AM_CONDITIONAL(ENABLE_LCD, test "$enable_lcd" = "yes")
 
-# lcd update
-if test "$enable_lcd" = "yes"; then
+# lcd update: a progress bar of the CST front display (driver/vfd.h);
+# CLCD of --enable-lcd has none
+AC_ARG_ENABLE(lcd-update,
+	AS_HELP_STRING([--enable-lcd-update], [enable internal lcd update support @<:@default=no@:>@]))
+if test "$enable_lcd_update" = "yes"; then
 	AC_DEFINE(LCD_UPDATE, 1, [include internal lcd update support])
 fi
-AM_CONDITIONAL(LCD_UPDATE, test "$enable_lcd" = "yes")
+AM_CONDITIONAL(LCD_UPDATE, test "$enable_lcd_update" = "yes")
 
 AC_ARG_ENABLE(graphlcd,
 	AS_HELP_STRING([--enable-graphlcd], [enable GraphLCD support @<:@default=no@:>@]),
@@ -780,39 +792,47 @@ AC_ARG_ENABLE(libcoolstream-static,
 	AS_HELP_STRING([--enable-libcoolstream-static], [libcoolstream static linked for testing @<:@default=no@:>@]))
 AM_CONDITIONAL(ENABLE_LIBCOOLSTREAM_STATIC, test "$enable_libcoolstream_static" = "yes")
 
-# BOXTYPEs that use libstb-hal
-case "$BOXTYPE" in
-	coolstream)
-		libstb_hal=no
-	;;
-	*)
-		libstb_hal=yes
-		AC_DEFINE(HAVE_LIBSTB_HAL, 1, [use libstb-hal])
-	;;
-esac
-AM_CONDITIONAL(HAVE_LIBSTB_HAL, test "$libstb_hal" = "yes")
+# libstb-hal brings the headers for every box, libcoolstream's among them, and
+# on a coolstream get_hwcaps(); the rest of the hardware there is libcoolstream.
+if test "$STB_HAL_INC" = ""; then
+	AC_MSG_ERROR([need libstb-hal includes path with --with-stb-hal-includes=...])
+fi
+# libcoolstream's headers are beside include, in libstb-hal's libcoolstream/
+STB_HAL_CST="$STB_HAL_INC/../libcoolstream"
+AC_SUBST(STB_HAL_CST)
+# The unit tests read them on every box, both series: some screens state their
+# choices under names only audio_cs.h and video_cs.h declare.
+if test "$enable_unit_tests" = "yes"; then
+	for cst_header in hd1/cs_api.h hd1/audio_cs.h hd1/video_cs.h hd2/cs_api.h hd2/audio_cs.h hd2/video_cs.h; do
+		if test ! -r "$STB_HAL_CST/$cst_header"; then
+			AC_MSG_ERROR([no libcoolstream header $cst_header in $STB_HAL_CST for the unit tests, libstb-hal too old?])
+		fi
+	done
+fi
 
-if test "$libstb_hal" = "yes"; then
-	if test "$STB_HAL_INC" = ""; then
-		AC_MSG_ERROR([need libstb-hal includes path with --with-stb-hal-includes=...])
+if test "$BOXTYPE" = "coolstream"; then
+	CST_INC="$STB_HAL_CST/$BOXMODEL"
+	if test ! -e "$CST_INC/cs_api.h"; then
+		AC_MSG_ERROR([no libcoolstream headers in $CST_INC, libstb-hal too old?])
 	fi
-	HWLIB_CFLAGS="-I$STB_HAL_INC"
-else
 	if test "$BOXMODEL" = "hd1"; then
-		if test -e ${srcdir}/lib/hardware/coolstream/hd1/libcoolstream/nevis_ir.h; then
+		if test -e "$CST_INC/nevis_ir.h"; then
 			AC_DEFINE(HAVE_COOLSTREAM_NEVIS_IR_H, 1, [Define to 1 if you have the <nevis_ir.h> header file.])
 		fi
-		HWLIB_CFLAGS='-I$(top_srcdir)/lib/hardware/coolstream/hd1/libcoolstream'
 	elif test "$BOXMODEL" = "hd2"; then
-		if test -e ${srcdir}/lib/hardware/coolstream/hd2/libcoolstream/cs_ir_generic.h; then
+		if test -e "$CST_INC/cs_ir_generic.h"; then
 			AC_DEFINE(HAVE_COOLSTREAM_CS_IR_GENERIC_H, 1, [Define to 1 if you have the <cs_ir_generic.h> header file.])
 		fi
-		if test -e ${srcdir}/lib/hardware/coolstream/hd2/libcoolstream/cs_frontpanel.h; then
+		if test -e "$CST_INC/cs_frontpanel.h"; then
 			AC_DEFINE(HAVE_COOLSTREAM_CS_FRONTPANEL_H, 1, [Define to 1 if you have the <cs_frontpanel.h> header file.])
 		fi
-		HWLIB_CFLAGS='-I$(top_srcdir)/lib/hardware/coolstream/hd2/libcoolstream'
 	fi
-	HWLIB_CFLAGS="$HWLIB_CFLAGS "'-I$(top_srcdir)/lib/hardware/coolstream'
+	# libcoolstream's headers first: libstb-hal has some of the same names
+	# for the other boxes. Its audio_hal.h, dmx_hal.h and the others include
+	# libcoolstream's on a coolstream.
+	HWLIB_CFLAGS="-I$CST_INC -I$STB_HAL_INC"
+else
+	HWLIB_CFLAGS="-I$STB_HAL_INC"
 fi
 
 # uclibc
@@ -848,6 +868,11 @@ AC_SUBST(LIBCOOLSTREAM_STATIC_DIR)
 AC_CONFIG_FILES([
 Makefile
 data/Makefile
+data/client-scripts/Makefile
+data/client-scripts/luaclient/Makefile
+data/client-scripts/luaclient/nlab/Makefile
+data/client-scripts/pyclient/Makefile
+data/client-scripts/pyclient/npab/Makefile
 data/config/Makefile
 data/control/Makefile
 data/fonts/Makefile
@@ -880,13 +905,6 @@ data/lcd/icons/Makefile
 data/logos/Makefile
 data/license/Makefile
 data/locale/Makefile
-data/plugins/Makefile
-data/plugins/lua/Makefile
-data/plugins/lua/nlab/Makefile
-data/plugins/python/Makefile
-data/plugins/python/apiinfo/Makefile
-data/plugins/python/apitest/Makefile
-data/plugins/python/replay/Makefile
 data/oled/Makefile
 data/oled/fonts/Makefile
 data/oled/icons/Makefile
@@ -930,7 +948,6 @@ data/webtv/Makefile
 data/zapit/Makefile
 lib/Makefile
 lib/connection/Makefile
-lib/hardware/coolstream/Makefile
 lib/jsoncpp/Makefile
 lib/libconfigfile/Makefile
 lib/liblcddisplay/Makefile

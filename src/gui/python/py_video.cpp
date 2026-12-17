@@ -29,10 +29,10 @@
 #include <gui/movieplayer.h>
 #include <gui/widget/msgbox.h>
 #include <driver/framebuffer.h>
-#include <hardware/video.h>
+#include <video_hal.h>
 #include <neutrino.h>
-#include <zapit/zapit.h>
-#include <zapit/getservices.h>
+
+#include <scriptapi/script_video.h>
 
 #include "pyinstance.h"
 
@@ -156,12 +156,22 @@ bool CPythonInstVideo::execPythonInfoFunc(PyObject *video, int xres, int yres, i
 	if (video == NULL)
 		return false;
 
-	PyVideoObject *o = (PyVideoObject *)video;
-	if (o->d == NULL || o->d->infoFunc == NULL || o->d->infoFunc == Py_None)
-		return false;
-
+	/* the function is read with the interpreter held and held on to while
+	   it runs, since another thread of the script may set another one
+	   meanwhile */
 	PyGILState_STATE gstate = PyGILState_Ensure();
-	PyObject *res = PyObject_CallFunction(o->d->infoFunc, "iiii", xres, yres, aspectRatio, framerate);
+	PyVideoObject *o = (PyVideoObject *)video;
+	PyObject *func = (o->d != NULL) ? o->d->infoFunc : NULL;
+	if (func == NULL || func == Py_None)
+	{
+		PyGILState_Release(gstate);
+		return false;
+	}
+	Py_INCREF(func);
+
+	CPyRemoteLetGo letgo;
+	bool ok = true;
+	PyObject *res = PyObject_CallFunction(func, "iiii", xres, yres, aspectRatio, framerate);
 	if (res == NULL)
 	{
 		PyObject *type = NULL, *value = NULL, *traceback = NULL;
@@ -186,25 +196,108 @@ bool CPythonInstVideo::execPythonInfoFunc(PyObject *video, int xres, int yres, i
 		}
 		snprintf(msg, sizeof(msg) - 1, "[CPythonInstVideo::%s] error running the info function: %s", __func__, what.c_str());
 		fprintf(stderr, "%s\n", msg);
-		DisplayErrorMessage(msg);
+		pyShowError(msg);
 		Py_XDECREF(type);
 		Py_XDECREF(value);
 		Py_XDECREF(traceback);
-		PyGILState_Release(gstate);
-		return false;
+		ok = false;
 	}
-	Py_DECREF(res);
+	else
+		Py_DECREF(res);
+
+	Py_DECREF(func);
 	PyGILState_Release(gstate);
-	return true;
+	return ok;
 }
 
-/* v.PlayFile(title, file, info1="", info2="", file2=""), answering the key
- * the play ended on, as the Lua binding answers. */
+/* Whether a play of a script runs, and how many scripts run; read and set
+ * with the interpreter held. */
+static bool player_in_use = false;
+static int scripts_running = 0;
+
+bool CPythonInstVideo::playerInUse(void)
+{
+	return player_in_use;
+}
+
+void CPythonInstVideo::scriptBegins(void)
+{
+	scripts_running++;
+}
+
+/* The box is not restored under a play that still runs, as where the
+ * script ends during the info function of a play of one of its threads:
+ * the end of another script does it then, or the play itself where no
+ * script runs by the time it ends. */
+void CPythonInstVideo::scriptEnds(void)
+{
+	scripts_running--;
+	if (!player_in_use)
+		ScriptVideo::restoreAfterScript();
+}
+
+/* The info function of a script is a python object, so the player is told
+ * here; the play itself stands in the script API. */
+class CPyPlayHook : public ScriptVideo::PlayHook
+{
+	public:
+		PyObject *video;
+		bool haveFunc;
+		CPyPlayHook(PyObject *_video, bool _haveFunc) : video(_video), haveFunc(_haveFunc) {}
+		void infoFunc(bool on)
+		{
+			if (on)
+			{
+				if (haveFunc)
+					CMoviePlayerGui::getInstance().setPythonInfoFunc(video, true);
+			}
+			else
+				CMoviePlayerGui::getInstance().setPythonInfoFunc(NULL, false);
+		}
+};
+
+/* drmhandler parameters as the player takes them: a str is taken as it
+ * stands, a dict is written out with json.dumps, None is none. */
+static bool drmParamsOf(PyObject *o, std::string &out)
+{
+	out.clear();
+	if (o == NULL || o == Py_None)
+		return true;
+	if (PyUnicode_Check(o))
+	{
+		const char *s = PyUnicode_AsUTF8(o);
+		if (s == NULL)
+			return false;
+		out = s;
+		return true;
+	}
+	if (!PyDict_Check(o))
+	{
+		PyErr_SetString(PyExc_TypeError, "drmhandler_parameters must be a str, a dict or None");
+		return false;
+	}
+	PyObject *json = PyImport_ImportModule("json");
+	if (json == NULL)
+		return false;
+	PyObject *dumped = PyObject_CallMethod(json, "dumps", "O", o);
+	Py_DECREF(json);
+	if (dumped == NULL)
+		return false;
+	const char *s = PyUnicode_AsUTF8(dumped);
+	if (s != NULL)
+		out = s;
+	Py_DECREF(dumped);
+	return s != NULL;
+}
+
+/* v.PlayFile(title, file, info1="", info2="", file2="", drmhandler_parameters=None),
+ * answering the key the play ended on, as the Lua binding answers. */
 PyObject *CPythonInstVideo::PlayFile(PyObject *self, PyObject *args, PyObject *kwds)
 {
-	static const char *kwlist[] = { "title", "file", "info1", "info2", "file2", NULL };
+	static const char *kwlist[] = { "title", "file", "info1", "info2", "file2", "drmhandler_parameters", NULL };
 	const char *p_title = "", *p_file = "", *p_info1 = "", *p_info2 = "", *p_file2 = "";
-	std::string title, file, info1, info2, file2;
+	PyObject *p_drm = NULL;
+	std::string title, file, info1, info2, file2, drmparams;
 	CPyVideo *D = videoOf(self);
 
 	if (D == NULL)
@@ -216,24 +309,42 @@ PyObject *CPythonInstVideo::PlayFile(PyObject *self, PyObject *args, PyObject *k
 	 * and the strings are made from it: parsed straight into a std::string,
 	 * the pointer lands where the string keeps its own data and the string's
 	 * destructor then frees the argument's buffer. */
-	if (!PyArg_ParseTupleAndKeywords(args, kwds, "ss|sss", (char **)kwlist, &p_title, &p_file, &p_info1, &p_info2, &p_file2))
+	if (!PyArg_ParseTupleAndKeywords(args, kwds, "ss|sssO", (char **)kwlist, &p_title, &p_file, &p_info1, &p_info2, &p_file2, &p_drm))
 		return NULL;
 	title = p_title, file = p_file, info1 = p_info1, info2 = p_info2, file2 = p_file2;
-
-	if ((D->singlePlay == false) && (CMoviePlayerGui::getInstance().getBlockedFromPlugin() == false))
-		CMoviePlayerGui::getInstance().setBlockedFromPlugin(true);
+	if (!drmParamsOf(p_drm, drmparams))
+		return NULL;
 
 	printf("CPythonInstVideo::%s: title %s file %s\n", __func__, title.c_str(), file.c_str());
 
-	if (D->infoFunc != NULL && D->infoFunc != Py_None)
-		CMoviePlayerGui::getInstance().setPythonInfoFunc((PyObject *)self, true);
-	CMoviePlayerGui::getInstance().SetFile(title, file, info1, info2, file2);
-	CMoviePlayerGui::getInstance().exec(NULL, "http_lua");
-	CMoviePlayerGui::getInstance().setPythonInfoFunc(NULL, false);
+	int ret = 0;
+	{
+		/* The player reads the keys and keeps the interpreter. Whether
+		 * there is an info function is read once the remote is held: a
+		 * thread that waits for it lets the interpreter go meanwhile. */
+		CPyRemote remote;
+		/* The box has one player. The info function of a play lets go of
+		 * the remote and may let go of the interpreter, so another thread
+		 * of the script, or the function itself, could start a second play
+		 * on the player the first one still runs on; that is refused. */
+		if (player_in_use)
+		{
+			PyErr_SetString(PyExc_RuntimeError, "the player is in use");
+			return NULL;
+		}
+		player_in_use = true;
+		bool haveFunc = (D->infoFunc != NULL && D->infoFunc != Py_None);
+		CPyPlayHook hook((PyObject *)self, haveFunc);
+		ret = ScriptVideo::playFile(D->singlePlay, title, file, info1, info2, file2, &hook, drmparams, D->live, D->programmes);
+		player_in_use = false;
+		/* a play that outlasts the scripts, as one of a thread whose
+		   script has ended, does what the end of the script did not */
+		if (scripts_running == 0)
+			ScriptVideo::restoreAfterScript();
+	}
 	if (D->infoFunc != NULL && D->infoFunc != Py_None)
 		Py_CLEAR(D->infoFunc);
 
-	int ret = CMoviePlayerGui::getInstance().getKeyPressed();
 	return PyLong_FromLong(ret);
 }
 
@@ -246,22 +357,13 @@ PyObject *CPythonInstVideo::ZapitStopPlayBack(PyObject * /*self*/, PyObject *arg
 	if (!PyArg_ParseTupleAndKeywords(args, kwds, "|p", (char **)kwlist, &stop))
 		return NULL;
 
-	if (stop)
-	{
-		CMoviePlayerGui::getInstance().stopPlayBack();
-		g_Zapit->stopPlayBack();
-	}
-	else
-		g_Zapit->startPlayBack();
-
+	ScriptVideo::stopPlayBack(stop ? true : false);
 	Py_RETURN_NONE;
 }
 
 PyObject *CPythonInstVideo::ChannelRezap(PyObject * /*self*/, PyObject * /*args*/, PyObject * /*kwds*/)
 {
-	CNeutrinoApp::getInstance()->channelRezap();
-	if (CNeutrinoApp::getInstance()->getMode() == NeutrinoModes::mode_radio)
-		CFrameBuffer::getInstance()->showFrame("radiomode.jpg");
+	ScriptVideo::channelRezap();
 	Py_RETURN_NONE;
 }
 
@@ -277,11 +379,7 @@ PyObject *CPythonInstVideo::CreateChannelIDfromUrl(PyObject * /*self*/, PyObject
 	if (!*url)
 		Py_RETURN_NONE;
 
-	t_channel_id id = CREATE_CHANNEL_ID(0, 0, 0, url);
-	char id_str[17];
-	snprintf(id_str, sizeof(id_str), "%" PRIx64, id);
-
-	return PyUnicode_FromString(id_str);
+	return PyUnicode_FromString(ScriptVideo::channelIdOfUrl(url).c_str());
 }
 
 PyObject *CPythonInstVideo::GetNeutrinoMode(PyObject * /*self*/, PyObject * /*args*/, PyObject * /*kwds*/)
@@ -308,6 +406,74 @@ PyObject *CPythonInstVideo::SetSinglePlay(PyObject *self, PyObject *args, PyObje
 	Py_RETURN_NONE;
 }
 
+/* v.setLive(mode=True, start=0, end=0, programmes=None): the plays that
+   follow are of a live stream, with the times of its programme or a
+   schedule [(start, end, title), ...]; see ScriptVideo in
+   scriptapi/script_video.h for all of it */
+PyObject *CPythonInstVideo::SetLive(PyObject *self, PyObject *args, PyObject *kwds)
+{
+	static const char *kwlist[] = { "mode", "start", "end", "programmes", NULL };
+	int mode = 1;
+	long long start = 0, end = 0;
+	PyObject *programmes = NULL;
+	CPyVideo *D = videoOf(self);
+
+	if (D == NULL)
+	{
+		PyErr_SetString(PyExc_RuntimeError, "video is gone");
+		return NULL;
+	}
+	if (!PyArg_ParseTupleAndKeywords(args, kwds, "|pLLO", (char **)kwlist, &mode, &start, &end, &programmes))
+		return NULL;
+
+	std::vector<ScriptVideo::Programme> schedule;
+	if (mode && programmes != NULL && programmes != Py_None)
+	{
+		PyObject *seq = PySequence_Fast(programmes, "programmes must be a list of (start, end, title)");
+		if (seq == NULL)
+			return NULL;
+		Py_ssize_t n = PySequence_Fast_GET_SIZE(seq);
+		for (Py_ssize_t i = 0; i < n; i++)
+		{
+			PyObject *item = PySequence_Tuple(PySequence_Fast_GET_ITEM(seq, i));
+			if (item == NULL)
+			{
+				Py_DECREF(seq);
+				return NULL;
+			}
+			long long s = 0, e = 0;
+			const char *title = NULL;
+			/* title points into a string the tuple may hold alone */
+			int ok = PyArg_ParseTuple(item, "LL|z", &s, &e, &title);
+			if (!ok)
+			{
+				Py_DECREF(item);
+				Py_DECREF(seq);
+				return NULL;
+			}
+			ScriptVideo::Programme p;
+			p.start = (time_t)s;
+			p.end = (time_t)e;
+			if (title)
+				p.title = title;
+			Py_DECREF(item);
+			schedule.push_back(p);
+		}
+		Py_DECREF(seq);
+	}
+	else if (mode && start > 0 && end > start)
+	{
+		ScriptVideo::Programme p;
+		p.start = (time_t)start;
+		p.end = (time_t)end;
+		schedule.push_back(p);
+	}
+
+	D->live = (mode != 0);
+	D->programmes = schedule;
+	Py_RETURN_NONE;
+}
+
 bool CPythonInstVideo::VideoRegister(PyObject *module)
 {
 	static PyMethodDef video_methods[] =
@@ -322,6 +488,7 @@ bool CPythonInstVideo::VideoRegister(PyObject *module)
 		PY_METHODDEF("createChannelIDfromUrl", CPythonInstVideo::CreateChannelIDfromUrl),
 		PY_METHODDEF("getNeutrinoMode",        CPythonInstVideo::GetNeutrinoMode),
 		PY_METHODDEF("setSinglePlay",          CPythonInstVideo::SetSinglePlay),
+		PY_METHODDEF("setLive",                CPythonInstVideo::SetLive),
 		{ NULL, NULL, 0, NULL }
 	};
 

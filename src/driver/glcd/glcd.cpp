@@ -53,6 +53,12 @@
 
 static const char *kDefaultConfigFile = "/etc/graphlcd.conf";
 static cGLCD *cglcd = NULL;
+/* Held while the display is made and while it is deleted, and by a caller off
+   its threads while it looks at it (displayReady, dumpDisplay), so that caller
+   never meets a display being deleted. Taken before the display's own lock,
+   never inside it. Exit() joins the display's threads first: they find the
+   display made, so they never wait for this lock. */
+static pthread_mutex_t display_life = PTHREAD_MUTEX_INITIALIZER;
 
 extern CRemoteControl *g_RemoteControl;
 extern CPictureViewer *g_PicViewer;
@@ -174,13 +180,43 @@ cGLCD::~cGLCD()
 cGLCD *cGLCD::getInstance()
 {
 	if (!cglcd)
-		cglcd = new cGLCD;
+	{
+		pthread_mutex_lock(&display_life);
+		if (!cglcd)
+			cglcd = new cGLCD;
+		pthread_mutex_unlock(&display_life);
+	}
 	return cglcd;
 }
 
-cGLCD *cGLCD::peekInstance()
+bool cGLCD::displayReady()
 {
-	return cglcd;
+	pthread_mutex_lock(&display_life);
+	bool ready = false;
+	if (cglcd)
+	{
+		cglcd->Lock();
+		ready = cglcd->bitmap != NULL;
+		cglcd->Unlock();
+	}
+	pthread_mutex_unlock(&display_life);
+	return ready;
+}
+
+bool cGLCD::dumpDisplay(int format, const char *filename)
+{
+	pthread_mutex_lock(&display_life);
+	bool written = false;
+	if (cglcd)
+	{
+		cglcd->Lock();
+		GLCD::cBitmap *picture = cglcd->bitmap;
+		cglcd->Unlock();
+		// dumpBuffer takes the display's lock itself while it reads the bitmap.
+		written = picture != NULL && cglcd->dumpBuffer((fb_pixel_t *) picture->Data(), format, filename);
+	}
+	pthread_mutex_unlock(&display_life);
+	return written;
 }
 
 uint32_t cGLCD::ColorConvert3to1(uint32_t red, uint32_t green, uint32_t blue)
@@ -750,68 +786,48 @@ void cGLCD::updateFonts()
 	fonts_initialized = true;
 }
 
+/* A pixel of a picture counts by its alpha, not by its value as a whole: a PNG
+   may keep a colour in pixels it marks fully transparent, and graphlcd's
+   cColor::AlignAlpha() would make every such pixel but transparent white
+   opaque. Pictures without an alpha channel get full alpha from the picture
+   viewer, apart from black under the default frame buffer mode, which was zero
+   as a whole before as well. */
+static inline bool pixelShows(uint32_t pix)
+{
+	return (pix & 0xFF000000) != 0;
+}
+
 bool cGLCD::getBoundingBox(uint32_t *buffer, int width, int height, int &bb_x, int &bb_y, int &bb_w, int &bb_h)
 {
-	if (!width || !height)
-	{
-		bb_x = bb_y = bb_w = bb_h = 0;
+	bb_x = bb_y = bb_w = bb_h = 0;
+	if (!buffer || width <= 0 || height <= 0)
 		return false;
-	}
 
-	int y_min = height;
+	int x_min = width, y_min = height, x_max = -1, y_max = -1;
 	uint32_t *b = buffer;
 	for (int y = 0; y < height; y++)
+	{
 		for (int x = 0; x < width; x++, b++)
-			if (*b)
-			{
-				y_min = y;
-				goto out1;
-			}
-out1:
-	int y_max = y_min;
-	b = buffer + height * width - 1;
-	for (int y = height - 1; y_min < y; y--)
-		for (int x = 0; x < width; x++, b--)
-			if (*b)
-			{
-				y_max = y;
-				goto out2;
-			}
-out2:
-	int x_min = width;
-	for (int x = 0; x < width; x++)
-	{
-		b = buffer + x + y_min * width;
-		for (int y = y_min; y < y_max; y++, b += width)
-			if (*b)
-			{
+		{
+			if (!pixelShows(*b))
+				continue;
+			if (x < x_min)
 				x_min = x;
-				goto out3;
-			}
-	}
-out3:
-	int x_max = x_min;
-	for (int x = width - 1; x_min < x; x--)
-	{
-		b = buffer + x + y_min * width;
-		for (int y = y_min; y < y_max; y++, b += width)
-			if (*b)
-			{
+			if (x > x_max)
 				x_max = x;
-				goto out4;
-			}
+			if (y < y_min)
+				y_min = y;
+			y_max = y;
+		}
 	}
-out4:
+	// nothing shows: no box, rather than one outside the picture
+	if (x_max < 0)
+		return false;
+
 	bb_x = x_min;
 	bb_y = y_min;
 	bb_w = 1 + x_max - x_min;
 	bb_h = 1 + y_max - y_min;
-
-	if (bb_x < 0)
-		bb_x = 0;
-	if (bb_y < 0)
-		bb_y = 0;
-
 	return true;
 }
 
@@ -971,7 +987,13 @@ void cGLCD::Run(void)
 		lcd->SetBrightness(0);
 
 		if (!bitmap)
-			bitmap = new GLCD::cBitmap(lcd->Width(), lcd->Height(), ColorConvert3to1(t.glcd_background_color_red, t.glcd_background_color_green, t.glcd_background_color_blue));
+		{
+			// Set under the lock displayReady and dumpDisplay read it under.
+			GLCD::cBitmap *made = new GLCD::cBitmap(lcd->Width(), lcd->Height(), ColorConvert3to1(t.glcd_background_color_red, t.glcd_background_color_green, t.glcd_background_color_blue));
+			Lock();
+			bitmap = made;
+			Unlock();
+		}
 
 		UpdateBrightness();
 		Update();
@@ -992,22 +1014,18 @@ void cGLCD::Run(void)
 					static uint32_t *fbp = fb->getFrameBufferPointer();
 					int lcd_width = bitmap->Width();
 					int lcd_height = bitmap->Height();
+					/* An OSD in which nothing shows counts as drawn: the bitmap
+					   is black by then, and the display must not keep what it
+					   showed before. */
 #if BOXMODEL_VUSOLO4K || BOXMODEL_VUDUO4K || BOXMODEL_VUDUO4KSE || BOXMODEL_VUULTIMO4K || BOXMODEL_VUUNO4KSE
 					unsigned int fb_stride = fb->getStride() / 4;
-					if (!showImage(fbp, fb_stride, fb_height, 0, 0, lcd_width, lcd_height, false, false))
-					{
+					showImage(fbp, fb_stride, fb_height, 0, 0, lcd_width, lcd_height, false, false);
 #else
 					static int fb_width = fb->getScreenWidth(true);
-					if (!showImage(fbp, fb_width, fb_height, 0, 0, lcd_width, lcd_height, false, true))
-					{
+					showImage(fbp, fb_width, fb_height, 0, 0, lcd_width, lcd_height, false, true);
 #endif
-						usleep(500000);
-					}
-					else
-					{
-						lcd->SetScreen(bitmap->Data(), lcd_width, lcd_height);
-						lcd->Refresh(false);
-					}
+					lcd->SetScreen(bitmap->Data(), lcd_width, lcd_height);
+					lcd->Refresh(false);
 				}
 				else
 					usleep(100000);
@@ -1195,18 +1213,23 @@ void cGLCD::Run(void)
 			}
 			else
 			{
-				CChannelList *channelList = CNeutrinoApp::getInstance()->channelList;
-				if (!channelList)
+				t_channel_id new_channel_id, new_epg_id;
+				int number;
+				if (!CNeutrinoApp::getInstance()->copyActiveChannel(new_channel_id, new_epg_id, number))
 					continue;
-				t_channel_id new_channel_id = channelList->getActiveChannel_ChannelID();
 				if (!new_channel_id)
 					continue;
 
 				if ((new_channel_id != channel_id))
 				{
-					Channel = channelList->getActiveChannelName();
+					/* the name only for a new channel, as the list editors
+					   rename a channel without the lock */
+					std::string name;
+					if (!CNeutrinoApp::getInstance()->copyActiveChannel(new_channel_id, new_epg_id, number, &name) || !new_channel_id)
+						continue;
+					Channel = name;
 					ChannelWidth = font_channel.Width(Channel);
-					epg_id = channelList->getActiveChannel()->getEpgID();
+					epg_id = new_epg_id;
 					Epg = "";
 					EpgWidth = 0;
 					Scale = 0;
@@ -1452,8 +1475,10 @@ void cGLCD::Exit()
 		void *res;
 		pthread_join(cglcd->thrGLCD, &res);
 		pthread_join(cglcd->thrTimeThread, NULL);
+		pthread_mutex_lock(&display_life);
 		delete cglcd;
 		cglcd = NULL;
+		pthread_mutex_unlock(&display_life);
 	}
 }
 
@@ -1717,7 +1742,7 @@ bool cGLCD::showImage(fb_pixel_t *s, uint32_t sw, uint32_t sh, uint32_t dx, uint
 			for (u_int x = 0; x < dw; x++)
 			{
 				uint32_t pix = *(s + (y * bb_h / dh + bb_y) * sw + x * bb_w / dw + bb_x);
-				if (!transp || pix)
+				if (!transp || pixelShows(pix))
 					cglcd->bitmap->DrawPixel(x + dx, y + dy, pix);
 			}
 		}

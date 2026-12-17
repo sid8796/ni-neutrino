@@ -79,6 +79,7 @@ static bool simulate_fe_enabled()
 #include <system/helpers.h>
 #include <system/settings.h>
 #include <system/set_threadname.h>
+#include <coreapi/channels.h>
 
 #include "bouquetlist.h"
 #include <daemonc/remotecontrol.h>
@@ -111,6 +112,22 @@ extern int old_b_id;
 static CComponentsHeader *header = NULL;
 extern bool timeset;
 
+// Whether a switch to the channel asks for the PIN by what is set: the
+// channel's lock or that of a bouquet it is in, read against the default,
+// and for a web channel an age in its name. Neither the zap time after a PIN
+// nor the age rating of the programme on air is looked at.
+static bool asksPin(CZapitChannel *chan)
+{
+	if (g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_NEVER)
+		return false;
+	if (chan->Locked() != g_settings.parentallock_defaultlocked)
+		return true;
+	if (chan->getUrl().empty())
+		return false;
+	const int age = coreapi::channels::nameAge(chan->getName());
+	return age > -1 && age >= g_settings.parentallock_lockage;
+}
+
 CChannelList::CChannelList(const char * const pName, bool phistoryMode, bool _vlist)
 {
 	frameBuffer = CFrameBuffer::getInstance();
@@ -142,20 +159,25 @@ CChannelList::CChannelList(const char * const pName, bool phistoryMode, bool _vl
 	move_state = beDefault;
 	edit_state = false;
 	channelsChanged = false;
+	changedBeforeMove = false;
 	liveBouquet = false;
 
 	displayMode = DISPLAY_MODE_NOW; // always start with current events
 	descMode = false; // always start with event list
 
 	paint_events_index = -2;
+	paint_events_epgid = 0;
+	paint_events_running = false;
 	paint_events_deferred = false;
 	paint_events_retry_timer = 0;
 	CFrameBuffer::getInstance()->OnAfterSetPallette.connect(sigc::mem_fun(this, &CChannelList::ResetModules));
 	CNeutrinoApp::getInstance()->OnAfterSetupFonts.connect(sigc::mem_fun(this, &CChannelList::ResetModules));
+	CNeutrinoApp::getInstance()->OnBeforeSetupFonts.connect(sigc::mem_fun(this, &CChannelList::stopEventPainter));
 }
 
 CChannelList::~CChannelList()
 {
+	paint_events(-2);
 	ResetModules();
 }
 
@@ -314,6 +336,15 @@ int CChannelList::getActiveChannelNumber(void) const
 	return 0;
 }
 
+CZapitChannel * CChannelList::activeEntry(void) const
+{
+	const ZapitChannelList *list = chanlist;
+	unsigned int sel = selected;
+	if (sel < list->size())
+		return (*list)[sel];
+	return NULL;
+}
+
 CZapitChannel * CChannelList::getActiveChannel(void) const
 {
 	static CZapitChannel channel("Channel not found", 0, 0, 0, 0);
@@ -332,6 +363,12 @@ int CChannelList::doChannelMenu(void)
 	int ret = 0;
 
 	if(g_settings.minimode)
+		return 0;
+
+	/* Before anything below reads the list or its bouquet: the menu and the
+	   edit mode it leads to change both in place, and the changes are saved
+	   only once the lists have closed. */
+	if (!CNeutrinoApp::getInstance()->beginListEdit())
 		return 0;
 
 	CMenuWidget* menu = new CMenuWidget(LOCALE_CHANNELLIST_EDIT, NEUTRINO_ICON_SETTINGS);
@@ -394,35 +431,16 @@ int CChannelList::doChannelMenu(void)
 		bool fav_found = true;
 		switch(select) {
 			case 0: // edit mode
-				{
-					bool unlocked = true;
-					if (g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_CHANGETOLOCKED) {
-						int pl_z = g_settings.parentallock_zaptime * 60;
+				/* The parental PIN first, unless PINs are never
+				   asked: the edit mode sets and lifts the locks of
+				   channels, which count in every mode that asks.
+				   Asked on every entry, whatever the list holds. */
+				if (g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_NEVER
+						|| askParentalPin(LOCALE_PARENTALLOCK_LISTEDIT_PIN_HINT) == menu_return::RETURN_NONE)
+					editMode(true);
 
-						if (g_settings.personalize[SNeutrinoSettings::P_MSER_BOUQUET_EDIT] == CPersonalizeGui::PERSONALIZE_MODE_PIN) {
-							unlocked = false;
-						} else if (bouquet && bouquet->zapitBouquet && bouquet->zapitBouquet->bLocked) {
-							/* on locked bouquet, enough to check any channel */
-							unlocked = ((*chanlist)[selected]->last_unlocked_time + pl_z > time_monotonic());
-						} else {
-							/* check all locked channels for last_unlocked_time, overwrite only if already unlocked */
-							for (unsigned int j = 0 ; j < (*chanlist).size(); j++) {
-								if ((*chanlist)[j]->bLocked)
-									unlocked = unlocked && ((*chanlist)[j]->last_unlocked_time + pl_z > time_monotonic());
-							}
-						}
-						if (!unlocked) {
-							CZapProtection *zp = new CZapProtection(g_settings.parentallock_pincode, 0x100);
-							unlocked = zp->check();
-							delete zp;
-						}
-					}
-					if (unlocked)
-						editMode(true);
-
-					ret = -1;
-					break;
-				}
+				ret = -1;
+				break;
 			case 1: // add to
 				if (!addChannelToBouquet())
 					return -1;
@@ -636,6 +654,7 @@ int CChannelList::getPrevNextBouquet(bool next)
 /* return: >= 0 to zap, -1 on cancel, -3 on list mode change, -4 list edited, -2 zap but no restore old list/chan ?? */
 int CChannelList::show()
 {
+	CNeutrinoApp::ListViewOpen view;
 	int res = CHANLIST_CANCEL;
 
 	neutrino_msg_t      msg;
@@ -1037,6 +1056,16 @@ int CChannelList::show()
 
 	paint_events(-2); // cancel paint_events thread
 
+	/* The retry timer only wakes the loop above. Leaving the list without
+	 * hide() - dont_hide, when the list switches to another bouquet - must
+	 * not leave it running: nothing would handle it any more, and every
+	 * other loop (the infobar first) would take its ticks for a message of
+	 * its own to pass on and close. */
+	if (paint_events_retry_timer) {
+		g_RCInput->killTimer(paint_events_retry_timer);
+		paint_events_retry_timer = 0;
+	}
+
 	if (move_state == beMoving)
 		cancelMoveChannel();
 	if (edit_state)
@@ -1291,6 +1320,7 @@ bool CChannelList::showEmptyError()
 /* TODO make this private to call only from "current" list, where selected/pos not means channel number */
 void CChannelList::zapTo(int pos, bool force)
 {
+	CNeutrinoApp::ListViewOpen view;
 	if(showEmptyError())
 		return;
 
@@ -1310,6 +1340,7 @@ void CChannelList::zapTo(int pos, bool force)
 /* to replace zapTo_ChannelID and zapTo from "whole" list ? */
 void CChannelList::zapToChannel(CZapitChannel *channel, bool force)
 {
+	CNeutrinoApp::ListViewOpen view;
 	if(showEmptyError())
 		return;
 
@@ -1332,7 +1363,12 @@ void CChannelList::zapToChannel(CZapitChannel *channel, bool force)
 	if(tuned < (*chanlist).size())
 		selected_chid = (*chanlist)[tuned]->getChannelID();
 
-	if(force || (selected_chid != channel->getChannelID())) {
+	/* A zap to the channel shown changes nothing, unless a stream holds the
+	   live frontend on another transponder: then it is the way back to a
+	   picture. Asked last, because it takes the channel lock: a forced zap
+	   can come while a recording holds its own lock, and a web thread takes
+	   the two the other way round. */
+	if(force || (selected_chid != channel->getChannelID()) || CZapit::getInstance()->LiveDisplaced()) {
 		if ((g_settings.radiotext_enable) && ((CNeutrinoApp::getInstance()->getMode()) == NeutrinoModes::mode_radio) && (g_Radiotext))
 		{
 			// stop radiotext PES decoding before zapping
@@ -1433,6 +1469,7 @@ int CChannelList::showLiveBouquet(int key)
 /* Called only from "all" channel list */
 int CChannelList::numericZap(int key)
 {
+	CNeutrinoApp::ListViewOpen view;
 	int res = -1;
 	if (showEmptyError())
 		return res;
@@ -1533,6 +1570,13 @@ int CChannelList::numericZap(int key)
 			showEPG = true;
 			break;
 		}
+		else if (msg == NeutrinoMessages::EVT_SERVICESCHANGED || msg == NeutrinoMessages::EVT_BOUQUETSCHANGED) {
+			/* channelsInit would delete the list this loop reads: the
+			   message goes back to the queue, and the zap ends without
+			   zapping */
+			g_RCInput->postMsg(msg, data);
+			break;
+		}
 		else if (CNeutrinoApp::getInstance()->handleMsg( msg, data ) & messages_return::cancel_all) {
 			break;
 		}
@@ -1616,6 +1660,7 @@ CZapitChannel* CChannelList::getPrevNextChannel(int key, unsigned int &sl)
 
 void CChannelList::virtual_zap_mode(bool up)
 {
+	CNeutrinoApp::ListViewOpen view;
 	if(showEmptyError())
 		return;
 
@@ -1656,6 +1701,13 @@ void CChannelList::virtual_zap_mode(bool up)
 		}
 		else if (msg == CRCInput::RC_red) {
 			showEPG = true;
+			break;
+		}
+		else if (msg == NeutrinoMessages::EVT_SERVICESCHANGED || msg == NeutrinoMessages::EVT_BOUQUETSCHANGED) {
+			/* channelsInit would delete the lists this loop reads: the
+			   message goes back to the queue, and the zap ends without
+			   zapping */
+			g_RCInput->postMsg(msg, data);
 			break;
 		}
 		else if (CNeutrinoApp::getInstance()->handleMsg(msg, data) & messages_return::cancel_all) {
@@ -1917,7 +1969,17 @@ void CChannelList::paintButtonBar(bool is_current)
 
 	int y_foot = y + (height - footerHeight);
 	if (edit_state) {
-		::paintButtons(x, y_foot, full_width, NUM_LIST_BUTTONS_EDIT, SChannelListButtons_Edit, full_width, footerHeight);
+		// the lock key says what it does to the channel under the cursor
+		struct button_label Button[NUM_LIST_BUTTONS_EDIT];
+		for (int i = 0; i < NUM_LIST_BUTTONS_EDIT; i++)
+			Button[i] = SChannelListButtons_Edit[i];
+		if (selected < (*chanlist).size()) {
+			if ((*chanlist)[selected]->bLocked != g_settings.parentallock_defaultlocked)
+				Button[NUM_LIST_BUTTONS_EDIT - 1].locale = LOCALE_BOUQUETEDITOR_UNLOCK_CHANNEL;
+			else
+				Button[NUM_LIST_BUTTONS_EDIT - 1].locale = LOCALE_BOUQUETEDITOR_LOCK_CHANNEL;
+		}
+		::paintButtons(x, y_foot, full_width, NUM_LIST_BUTTONS_EDIT, Button, full_width, footerHeight);
 		return;
 	}
 	t_channel_id channel_id = 0;
@@ -2145,9 +2207,9 @@ void CChannelList::paintItem(int pos, const bool firstpaint)
 		if (!chan->getUrl().empty())
 			webtv_icon = NEUTRINO_ICON_MARKER_STREAMING;
 
-		//set lock icon
+		//set lock icon: in edit mode by what the lock key sets, else where a switch asks the PIN
 		const char *lock_icon = NULL;
-		if (chan->bLocked)
+		if (edit_state ? chan->bLocked != g_settings.parentallock_defaultlocked : asksPin(chan))
 			lock_icon = NEUTRINO_ICON_MARKER_LOCK;
 
 		//set scramble icon
@@ -2546,43 +2608,75 @@ int CChannelList::getSelectedChannelIndex() const
 
 bool CChannelList::SameTP(t_channel_id channel_id)
 {
-	bool iscurrent = true;
+	if (!CNeutrinoApp::getInstance()->recordingstatus)
+		return true;
+	return SameTPWhileRecording(channel_id);
+}
 
-	if(CNeutrinoApp::getInstance()->recordingstatus) {
-		if (IS_WEBCHAN(channel_id))
-			return true;
+bool CChannelList::SameTPWhileRecording(t_channel_id channel_id)
+{
+	if (IS_WEBCHAN(channel_id))
+		return true;
 
-		CZapitChannel * channel = CServiceManager::getInstance()->FindChannel(channel_id);
-		if(channel)
-			iscurrent = SameTP(channel);
-		else
-			iscurrent = false;
+	/* The fields the rule reads, taken under the channel lock and
+	   checked without it: the web API asks this on a thread of its own,
+	   where a reload may free the channel, and the rule asks the
+	   recorder, whose lock a recording that starts holds while zapit
+	   reads its PMT under the channel lock. No string is copied: the
+	   GUI writes names without the lock. The fields are what
+	   CFEManager::getFrontend, loopCanTune, fbcLinksCanTune and
+	   findFBCRoot read of a channel, and the CI rule below. */
+	t_channel_id id = 0;
+	t_satellite_position pos = 0;
+	freq_id_t freq = 0;
+	delivery_system_t delsys = DVB_S;
+	uint8_t polarization = 0;
+	bool use_ci = false;
+	bool found = false;
+	{
+		CServiceManager::ChannelGuard guard;
+		CZapitChannel *channel = CServiceManager::getInstance()->FindChannel(channel_id);
+		if (channel) {
+			id = channel->getChannelID();
+			pos = channel->getSatellitePosition();
+			freq = channel->getFreqId();
+			delsys = channel->delsys;
+			polarization = channel->polarization;
+			use_ci = channel->bUseCI;
+			found = true;
+		}
 	}
-	return iscurrent;
+	/* the constructor derives onid, tsid and sid from the id */
+	CZapitChannel keys(std::string(), id, ST_RESERVED, pos, freq);
+	keys.delsys = delsys;
+	keys.polarization = polarization;
+	keys.bUseCI = use_ci;
+	return found && SameTPWhileRecording(&keys);
 }
 
 bool CChannelList::SameTP(CZapitChannel * channel)
 {
-	bool iscurrent = true;
+	if (!CNeutrinoApp::getInstance()->recordingstatus)
+		return true;
+	if(channel == NULL)
+		channel = (*chanlist)[selected];
+	return SameTPWhileRecording(channel);
+}
 
-	if(CNeutrinoApp::getInstance()->recordingstatus) {
-		if(channel == NULL)
-			channel = (*chanlist)[selected];
+bool CChannelList::SameTPWhileRecording(CZapitChannel * channel)
+{
+	if (IS_WEBCHAN(channel->getChannelID()))
+		return true;
 
-		if (IS_WEBCHAN(channel->getChannelID()))
-			return true;
-
-		// Usable CI channel while recording
-		if(g_settings.ci_mode != 0 && channel->bUseCI && CRecordManager::getInstance()->getUseCI()) {
-			if(g_settings.ci_mode == 1)
-				return (CRecordManager::getInstance()->SameTransponder(channel->getChannelID())); // SameTransponder
-			else
-				return false; // No other CI channel
-		}
-
-		iscurrent = CFEManager::getInstance()->canTune(channel);
+	// Usable CI channel while recording
+	if(g_settings.ci_mode != 0 && channel->bUseCI && CRecordManager::getInstance()->getUseCI()) {
+		if(g_settings.ci_mode == 1)
+			return (CRecordManager::getInstance()->SameTransponder(channel->getChannelID())); // SameTransponder
+		else
+			return false; // No other CI channel
 	}
-	return iscurrent;
+
+	return CFEManager::getInstance()->canTune(channel);
 }
 
 std::string CChannelList::MaxChanNr()
@@ -2612,34 +2706,59 @@ void CChannelList::paintPig(int _x, int _y, int w, int h)
 
 void CChannelList::paint_events(int index)
 {
-	if (index == -2 && paint_events_index > -2) {
+	if (index == -2) {
+		if (!paint_events_running)
+			return;
 		pthread_mutex_lock(&paint_events_mutex);
-		paint_events_index = index;
+		paint_events_index = -2;
+		pthread_mutex_unlock(&paint_events_mutex);
+		// released first: the painter takes the mutex again before it ends
 		sem_post(&paint_events_sem);
 		pthread_join(paint_events_thr, NULL);
 		sem_destroy(&paint_events_sem);
-		pthread_mutex_unlock(&paint_events_mutex);
-	} else if (paint_events_index == -2) {
-		if (index == -2)
+		pthread_mutex_destroy(&paint_events_mutex);
+		paint_events_running = false;
+		return;
+	}
+
+	// the painter gets the EPG id: it does not read the list
+	t_channel_id epgid = 0;
+	if (index >= 0 && index < (int) (*chanlist).size())
+		epgid = (*chanlist)[index]->getEpgID();
+	else
+		index = -1;
+
+	if (!paint_events_running) {
+		if (index < 0)
 			return;
-		// First paint_event. No need to lock.
 		pthread_mutexattr_t attr;
 		pthread_mutexattr_init(&attr);
 		pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_ERRORCHECK_NP);
 		pthread_mutex_init(&paint_events_mutex, &attr);
-
+		pthread_mutexattr_destroy(&attr);
 		sem_init(&paint_events_sem, 0, 0);
-		paint_events_index = index;
-		if (!pthread_create(&paint_events_thr, NULL, paint_events, (void *) this))
-			sem_post(&paint_events_sem);
-		else
-			paint_events_index = -2;
-	} else {
-		pthread_mutex_lock(&paint_events_mutex);
-		paint_events_index = index;
-		pthread_mutex_unlock(&paint_events_mutex);
-		sem_post(&paint_events_sem);
 	}
+	pthread_mutex_lock(&paint_events_mutex);
+	paint_events_index = index;
+	paint_events_epgid = epgid;
+	pthread_mutex_unlock(&paint_events_mutex);
+	if (!paint_events_running) {
+		if (pthread_create(&paint_events_thr, NULL, paint_events, (void *) this)) {
+			sem_destroy(&paint_events_sem);
+			pthread_mutex_destroy(&paint_events_mutex);
+			paint_events_index = -2;
+			return;
+		}
+		paint_events_running = true;
+	}
+	sem_post(&paint_events_sem);
+}
+
+/* SetupFonts frees the fonts the painter uses: it ends first, and the next
+   request starts it again. */
+void CChannelList::stopEventPainter()
+{
+	paint_events(-2);
 }
 
 void *CChannelList::paint_events(void *arg)
@@ -2653,22 +2772,29 @@ void CChannelList::paint_events()
 {
 	set_threadname(__func__);
 
-	while (paint_events_index != -2) {
+	while (true) {
 		sem_wait(&paint_events_sem);
-		if (paint_events_index < 0)
-			continue;
 		while(!sem_trywait(&paint_events_sem));
+		/* read after the wakeups are taken: a stop among them has set -2
+		   before it posted */
+		pthread_mutex_lock(&paint_events_mutex);
 		int current_index = paint_events_index;
+		t_channel_id epgid = paint_events_epgid;
+		pthread_mutex_unlock(&paint_events_mutex);
+		if (current_index == -2)
+			break;
+		if (current_index < 0)
+			continue;
 
 		CChannelEventList evtlist;
-		readEvents((*chanlist)[current_index]->getEpgID(), evtlist);
-		if (current_index == paint_events_index) {
-			pthread_mutex_lock(&paint_events_mutex);
-			if (current_index == paint_events_index)
-				paint_events_index = -1;
-			pthread_mutex_unlock(&paint_events_mutex);
+		readEvents(epgid, evtlist);
+		pthread_mutex_lock(&paint_events_mutex);
+		bool current = (current_index == paint_events_index && epgid == paint_events_epgid);
+		if (current)
+			paint_events_index = -1;
+		pthread_mutex_unlock(&paint_events_mutex);
+		if (current)
 			paint_events(evtlist);
-		}
 	}
 }
 
@@ -2960,6 +3086,7 @@ void CChannelList::beginMoveChannel()
 	move_state = beMoving;
 	origPosition = selected;
 	newPosition = selected;
+	changedBeforeMove = channelsChanged;
 }
 
 void CChannelList::finishMoveChannel()
@@ -2972,7 +3099,9 @@ void CChannelList::cancelMoveChannel()
 {
 	move_state = beDefault;
 	internalMoveChannel(newPosition, origPosition);
-	channelsChanged = false;
+	/* The move is undone, the changes made before it are not, and they are
+	   saved as the list leaves its edit mode. */
+	channelsChanged = changedBeforeMove;
 }
 
 void CChannelList::internalMoveChannel( unsigned int fromPosition, unsigned int toPosition)

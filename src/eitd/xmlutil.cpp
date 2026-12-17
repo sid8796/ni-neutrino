@@ -598,9 +598,9 @@ t_channel_id getepgid(std::string epg_name)
 		if (m == CZapitClient::MODE_RADIO)
 			cit = g_bouquetManager->radioChannelsBegin();
 
-		for (; g_bouquetManager->empty || !(cit.EndOfChannels()); cit++)
+		for (; g_bouquetManager->rebuilding() || !(cit.EndOfChannels()); cit++)
 		{
-			if(g_bouquetManager->empty)
+			if(g_bouquetManager->rebuilding())
 				break;
 
 			std::string tvg_id = (*cit)->getEPGmap();
@@ -612,7 +612,7 @@ t_channel_id getepgid(std::string epg_name)
 			{
 				if (match_found)
 				{
-					if(g_bouquetManager->empty)
+					if(g_bouquetManager->rebuilding())
 						break;
 					if ((*cit)->getEpgID() == epgid) continue;
 					(*cit)->setEPGid(epgid);
@@ -719,14 +719,21 @@ void *insertEventsfromXMLTV(void * data)
 		reader_ready = true;
 		pthread_exit(NULL);
 	}
-	// The caller's own copy (commandReadSIfromXMLTV), so it is freed here.
-	std::string url = (char *) data;
-	free(data);
-	std::string tmp_name = randomFile(getFileExt(url), "/tmp", 8);
+	// The caller's own source (readXMLTVCommand), so it is freed here.
+	XMLTVSource *source = (XMLTVSource *) data;
+	std::string url = source->url;
+	const bool listed = source->listed;
+	free(source->url);
+	delete source;
+	// a guide of the box by its file name, any other by its address
+	const std::string ext = url.compare(0, 1, "/") == 0 ? getFileExt(url) : getUrlExt(url);
+	std::string tmp_name = randomFile(ext, "/tmp", 8);
 
 	int64_t now = time_monotonic_ms();
 
-	if (url.compare(0, 1, "/") == 0)
+	/* A source a channel list names is never read as a path of the box: it
+	   is only fetched, and downloadListedUrl takes http and https only. */
+	if (!listed && url.compare(0, 1, "/") == 0)
 	{
 		readEventsFromXMLTV(url, ev_count);
 	}
@@ -741,6 +748,7 @@ void *insertEventsfromXMLTV(void * data)
 		static const unsigned int kWaits[] = { 30, 60, 120 };
 		const size_t tries = sizeof(kWaits) / sizeof(kWaits[0]) + 1;
 		bool got = false;
+		size_t tried = 0;
 		for (size_t i = 0; i < tries; i++)
 		{
 			if (i > 0)
@@ -749,15 +757,22 @@ void *insertEventsfromXMLTV(void * data)
 				       url.c_str(), kWaits[i - 1]);
 				sleep(kWaits[i - 1]);
 			}
-			if (::downloadUrl(url, tmp_name, AGENT, 15 * 60))
+			tried = i + 1;
+			bool refused = false;
+			const bool fetched = listed ? ::downloadListedUrl(url, tmp_name, AGENT, 15 * 60, &refused)
+						    : ::downloadUrl(url, tmp_name, AGENT, 15 * 60);
+			if (fetched)
 			{
 				got = true;
 				break;
 			}
+			// a fetch the rules refused is not tried again, any other failure is
+			if (refused)
+				break;
 		}
 		if (!got)
 		{
-			debug(DEBUG_ERROR, "Giving up on %s after %u tries", url.c_str(), (unsigned)tries);
+			debug(DEBUG_ERROR, "Giving up on %s after %u tries", url.c_str(), (unsigned)tried);
 			reader_ready = true;
 			pthread_exit(NULL);
 		}

@@ -235,6 +235,11 @@ int CBouquetList::doMenu()
 	if (Bouquets.empty() || g_settings.minimode)
 		return 0;
 
+	/* Before the bouquet is read: its choosers write into it while the menu is
+	   open, and what they change is saved only once the lists have closed. */
+	if (!CNeutrinoApp::getInstance()->beginListEdit())
+		return 0;
+
 	zapitBouquet = Bouquets[selected]->zapitBouquet;
 
 	// zapitBouquet not NULL only on real bouquets, satellitePosition is set for providers or SAT
@@ -392,9 +397,14 @@ int CBouquetList::doMenu()
 			}
 			else
 			{
+				// From the channels gone to the bouquets gone, the list is half built.
+				CBouquetManager::Rebuild rebuild(g_bouquetManager);
 				CServiceManager::getInstance()->RemovePosition(Bouquets[selected]->satellitePosition);
 				g_bouquetManager->loadBouquets();
 				g_bouquetManager->deletePosition(Bouquets[selected]->satellitePosition);
+				// The bouquets deleted give no counts back; the reload before made the rest live.
+				g_bouquetManager->recountLocks();
+				rebuild.end();
 				CNeutrinoApp::getInstance()->MarkChannelsChanged();
 				CNeutrinoApp::getInstance()->MarkBouquetsChanged();
 				CNeutrinoApp::getInstance()->MarkChannelsInit();
@@ -437,6 +447,7 @@ void CBouquetList::updateSelection(int newpos)
 // bShowChannelList default to true, returns new bouquet or -1/-2
 int CBouquetList::show(bool bShowChannelList)
 {
+	CNeutrinoApp::ListViewOpen view;
 	neutrino_msg_t msg;
 	neutrino_msg_data_t data;
 	int res = CHANLIST_CANCEL;

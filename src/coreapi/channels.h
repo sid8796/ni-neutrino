@@ -21,6 +21,7 @@
 #ifndef __coreapi_channels_h__
 #define __coreapi_channels_h__
 
+#include "coreapi/base/editgate.h"
 #include "coreapi/base/result.h"
 #include "coreapi/base/types.h"
 
@@ -70,15 +71,26 @@ enum class Mode { Tv, Radio };
 
 // The channel is looked up before the message goes out, because a posted command
 // reports nothing back and a zap to an id nobody has would otherwise be
-// unobservable. NotFound then, and nothing is posted. Conflict while a recording
-// holds the tuner the channel needs, while the movie player plays a file unless
-// stop_playback is set, and in standby unless wake is set, in that order.
+// unobservable. NotFound then, and nothing is posted. Conflict while a plugin the
+// box started has not returned, while a recording holds the tuner the channel
+// needs, while the movie player plays a file unless stop_playback is set, and in
+// standby unless wake is set, in that order.
 // cec false wakes a box in standby without switching the television on, whatever
 // hdmi_cec_view_on says; see wakeLeavingTv.
+//
+// A plugin counts as started once the loop runs it, not when start is posted: a
+// zap sent right after a start can still pass and wait behind the plugin.
 Result<void> zap(ChannelId id, bool wake, bool stop_playback, bool cec = true);
 
-// Conflict in standby unless wake is set. cec as on a zap.
+// Conflict while a plugin the box started has not returned (as for zap), while
+// the movie player plays, and in standby unless wake is set, in that order. cec as
+// on a zap.
 Result<void> setMode(Mode m, bool wake, bool cec = true);
+
+/* The age a web channel's name carries, as the box reads it before it plays one: the
+   first of 18+, 16+, 12+, 6+ and 0+, in that order, at the start of the name or after
+   a character that is not a digit. -1 for none. */
+int nameAge(const std::string &name);
 
 // The standby rule of the two above, for any other command the loop wakes the box for.
 Result<void> standbyAllows(bool wake);
@@ -152,6 +164,37 @@ Result<void> moveBouquet(const std::string &name, Direction d);
 
 Result<void> deleteBouquet(const std::string &name);
 
+/* One change of the bouquets, or one reading of the channel lists, made for an interface
+   over the network. Let in unless the box edits its bouquets on a screen of its own or
+   runs a reload it put off (editgate); a caller not admitted changes nothing and answers
+   editedAtBox(). The outermost one of a thread holds the box out until the channel daemon
+   has confirmed what was sent for it: when it goes, it waits for that where no wait since
+   the last command has (settleCommands). A function declares it before it takes the lock
+   below, so the wait comes after the lock is given back. */
+class BouquetWrite
+{
+	public:
+		BouquetWrite();
+		~BouquetWrite();
+		bool admitted() const;
+		/* Said where a command goes to the daemon, and where a wait saw the daemon
+		   through with every command sent so far. Both go to the outermost write of
+		   the calling thread and do nothing without one. */
+		static void markSent();
+		static void markSettled();
+
+	private:
+		editgate::InterfaceWrite gate_;
+		bool outermost_;
+		bool unsettled_;
+
+		BouquetWrite(const BouquetWrite &);
+		BouquetWrite &operator=(const BouquetWrite &);
+};
+
+/* Busy with bouquets-edited-at-box: what a change answers that was not admitted. */
+Result<void> editedAtBox();
+
 Result<void> setBouquetHidden(const std::string &name, bool hidden);
 Result<void> setBouquetLock(const std::string &name, bool locked);
 
@@ -174,6 +217,18 @@ Result<void> setBouquetChannels(const std::string &name, const ChannelIdList &id
    woken before that reads the numbers being handed back in and the bouquet of
    everything no other bouquet holds emptied and refilling. */
 Result<void> announceBouquetsChanged();
+
+/* The same announcement without the wait, for a caller that has seen the box through
+   with its commands already or sent it none: a list written straight through the bouquet
+   manager, or a hold whose wait for the daemon was answered on a thread of its own. */
+void publishBouquetsChanged();
+
+namespace internal
+{
+// Whether the lock every bouquet change runs under is held right now, asked from a
+// thread other than the one that changes.
+bool bouquetsLockTaken();
+} // namespace internal
 
 } // namespace channels
 } // namespace coreapi

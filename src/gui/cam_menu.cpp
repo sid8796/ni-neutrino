@@ -118,7 +118,7 @@ int CCAMMenuHandler::doMainMenu()
 	char name1[255]={0};
 	char str1[255]={0};
 
-	CMenuWidget* cammenu = new CMenuWidget(LOCALE_CI_SETTINGS, NEUTRINO_ICON_SETTINGS);
+	CMenuWidget* cammenu = new CMenuWidget(LOCALE_CI_SETTINGS, NEUTRINO_ICON_SETTINGS, 40);
 	cammenu->addIntroItems();
 
 	// CA init CI|CARD|BOTH
@@ -131,7 +131,7 @@ int CCAMMenuHandler::doMainMenu()
 	int CiSlots = ca ? ca->GetNumberCISlots() : 0;
 	addSetting(cammenu, "ci_delay");
 	addSetting(cammenu, "ci_standby_reset");
-#if HAVE_LIBSTB_HAL
+#if !HAVE_CST_HARDWARE
 	addSetting(cammenu, "ci_check_live");
 #endif
 	addSetting(cammenu, "ci_rec_zapto");
@@ -166,7 +166,7 @@ int CCAMMenuHandler::doMainMenu()
 			addSetting(cammenu, key);
 			snprintf(key, sizeof(key), "ci_rpr_%d", i);
 			addSetting(cammenu, key);
-#if HAVE_LIBSTB_HAL
+#if !HAVE_CST_HARDWARE
 			snprintf(key, sizeof(key), "ci_op_%d", i);
 			addSetting(cammenu, key);
 #endif
@@ -285,13 +285,39 @@ int CCAMMenuHandler::handleCamMsg(const neutrino_msg_t msg, neutrino_msg_data_t 
 		return -1;
 
 	Msg = *rMsg;
+	/* libstb-hal makes the message with malloc(), libcoolstream with new */
+#if HAVE_CST_HARDWARE
 	delete rMsg;
+#else
+	free(rMsg);
+#endif
 
 	u32 MsgId             = Msg.MsgId;
 	CA_SLOT_TYPE SlotType = Msg.SlotType;
 	int curslot           = Msg.Slot;
 
+	/* The menu, list or input request the message carries is ours now: copy
+	   it and let it go here, before any of the returns below that ignore
+	   the message could leave it behind. */
+	bool has_data = Msg.Flags & CA_MESSAGE_HAS_PARAM1_DATA;
+	if (has_data) {
+		if (MsgId == CA_MESSAGE_MSG_MMI_MENU || MsgId == CA_MESSAGE_MSG_MMI_LIST) {
+			memmove(pMenu, (MMI_MENU_LIST_INFO *)Msg.Msg.Data[0], sizeof(MMI_MENU_LIST_INFO));
+			free((void *)Msg.Msg.Data[0]);
+		} else if (MsgId == CA_MESSAGE_MSG_MMI_REQ_INPUT) {
+			memmove(pMmiEnquiry, (MMI_ENQUIRY_INFO *)Msg.Msg.Data[0], sizeof(MMI_ENQUIRY_INFO));
+			free((void *)Msg.Msg.Data[0]);
+		}
+	}
+
 	printf("CCAMMenuHandler::handleCamMsg: CA msg %x from %s\n", MsgId, from_menu ? "menu" : "neutrino");
+
+	/* The slot indexes the per-slot settings. */
+	const int max_slots = sizeof(g_settings.ci_ignore_messages) / sizeof(g_settings.ci_ignore_messages[0]);
+	if (curslot < 0 || curslot >= max_slots) {
+		printf("CCAMMenuHandler::handleCamMsg: slot %d out of range\n", curslot);
+		return -1;
+	}
 
 	if (g_settings.ci_ignore_messages[curslot] && !from_menu && MsgId != CA_MESSAGE_MSG_MMI_REQ_INPUT
 	&& MsgId != CA_MESSAGE_MSG_MMI_CLOSE && MsgId != CA_MESSAGE_MSG_INIT_OK
@@ -348,11 +374,8 @@ int CCAMMenuHandler::handleCamMsg(const neutrino_msg_t msg, neutrino_msg_data_t 
 		if(MsgId != CA_MESSAGE_MSG_MMI_MENU)
 			sublevel = true;
 
-		if (!(Msg.Flags & CA_MESSAGE_HAS_PARAM1_DATA))
+		if (!has_data)
 			return -1;
-
-		memmove(pMenu, (MMI_MENU_LIST_INFO*)Msg.Msg.Data[0], sizeof(MMI_MENU_LIST_INFO));
-		free((void *)Msg.Msg.Data[0]);
 
 		printf("CCAMMenuHandler::handleCamMsg: slot %d menu ready, title %s choices %d\n", curslot, convertDVBUTF8(pMenu->title, strlen(pMenu->title), 0).c_str(), pMenu->choice_nb);
 
@@ -401,20 +424,20 @@ int CCAMMenuHandler::handleCamMsg(const neutrino_msg_t msg, neutrino_msg_data_t 
 			delete selector;
 		} else {
 
-			char lstr[255];
-			int slen = 0;
+			/* Up to 43 lines of 254 bytes: no fixed buffer holds them. */
+			std::string lstr;
 
 			if(strlen(pMenu->title))
-				slen += snprintf(&lstr[slen], 255-slen, "%s\n", pMenu->title);
+				lstr += std::string(pMenu->title) + "\n";
 			if(strlen(pMenu->subtitle))
-				slen += snprintf(&lstr[slen], 255-slen, "%s\n", pMenu->subtitle);
+				lstr += std::string(pMenu->subtitle) + "\n";
 			if(strlen(pMenu->bottom))
-				slen += snprintf(&lstr[slen], 255-slen, "%s\n", pMenu->bottom);
+				lstr += std::string(pMenu->bottom) + "\n";
 
 			for(i = 0; (i < pMenu->choice_nb) && (i < MAX_MMI_ITEMS); i++)
-				slen += snprintf(&lstr[slen], 255-slen, "%s\n", pMenu->choice_item[i]);
+				lstr += std::string(pMenu->choice_item[i]) + "\n";
 
-			ShowHint(LOCALE_MESSAGEBOX_INFO, convertDVBUTF8(lstr, slen, 0).c_str());
+			ShowHint(LOCALE_MESSAGEBOX_INFO, convertDVBUTF8(lstr.c_str(), lstr.length(), 0).c_str());
 			return 0;
 		}
 
@@ -422,7 +445,7 @@ int CCAMMenuHandler::handleCamMsg(const neutrino_msg_t msg, neutrino_msg_data_t 
 			return menuret == menu_return::RETURN_EXIT_ALL ? 3 : 0;
 
 		if(selected >= 0) {
-			printf("CCAMMenuHandler::handleCamMsg: selected %d:%s sublevel %s\n", selected, pMenu->choice_item[i], sublevel ? "yes" : "no");
+			printf("CCAMMenuHandler::handleCamMsg: selected %d:%s sublevel %s\n", selected, pMenu->choice_item[selected], sublevel ? "yes" : "no");
 			ca->MenuAnswer(SlotType, curslot, selected+1);
 			timeoutEnd = CRCInput::calcTimeoutEnd(10);
 			return 1;
@@ -431,11 +454,8 @@ int CCAMMenuHandler::handleCamMsg(const neutrino_msg_t msg, neutrino_msg_data_t 
 		}
 	}
 	else if(MsgId == CA_MESSAGE_MSG_MMI_REQ_INPUT) {
-		if (!(Msg.Flags & CA_MESSAGE_HAS_PARAM1_DATA))
+		if (!has_data)
 			return -1;
-
-		memmove(pMmiEnquiry, (MMI_ENQUIRY_INFO *)Msg.Msg.Data[0], sizeof(MMI_ENQUIRY_INFO));
-		free((void *)Msg.Msg.Data[0]);
 		printf("CCAMMenuHandler::handleCamMsg: slot %d input request, text %s\n", curslot, convertDVBUTF8(pMmiEnquiry->enquiryText, strlen(pMmiEnquiry->enquiryText), 0).c_str());
 
 		std::string ENQAnswer;
@@ -445,7 +465,7 @@ int CCAMMenuHandler::handleCamMsg(const neutrino_msg_t msg, neutrino_msg_data_t 
 			static time_t last_ask = 0;
 
 			ENQAnswer = g_settings.ci_pincode[curslot];
-			printf("CCAMMenuHandler::handleCamMsg: using saved answer [%s] (#%d, time diff %d)\n", ENQAnswer.c_str(), acount, (int) (time_monotonic() - last_ask));
+			printf("CCAMMenuHandler::handleCamMsg: using saved answer (#%d, time diff %d)\n", acount, (int) (time_monotonic() - last_ask));
 			if ((time_monotonic() - last_ask) < 10) {
 				acount++;
 				if (acount > 4)
@@ -465,7 +485,10 @@ int CCAMMenuHandler::handleCamMsg(const neutrino_msg_t msg, neutrino_msg_data_t 
 			delete Inquiry;
 		}
 
-		printf("CCAMMenuHandler::handleCamMsg: input=[%s]\n", ENQAnswer.c_str());
+		/* The answer can be a PIN: the log gets its length, and its text
+		   only at the highest debug level. */
+		printf("CCAMMenuHandler::handleCamMsg: input len %d, expected %d\n", (int) ENQAnswer.length(), pMmiEnquiry->answerlen);
+		dprintf(DEBUG_DEBUG, "CCAMMenuHandler::handleCamMsg: input=[%s]\n", ENQAnswer.c_str());
 
 		if((int) ENQAnswer.length() != pMmiEnquiry->answerlen) {
 			printf("CCAMMenuHandler::handleCamMsg: wrong input len\n");

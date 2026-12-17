@@ -231,17 +231,23 @@ bouqueteditor.delete_question Delete channel from bouquet?
 bouqueteditor.discardingchanges Discarding changes. Please be patient.
 bouqueteditor.hide Hide
 bouqueteditor.lock Lock
+bouqueteditor.lock_bouquet Lock bouquet
+bouqueteditor.lock_channel Lock channel
 bouqueteditor.move Move
 bouqueteditor.move_to Move to
 bouqueteditor.name Bouquet editor
+bouqueteditor.network_busy The bouquets are being changed over the network or reloaded right now. Please try again in a moment.
 bouqueteditor.newbouquetname New name
 bouqueteditor.rename Rename
 bouqueteditor.return ready
 bouqueteditor.savechanges? Do you want to save the changes?
 bouqueteditor.savefailed The changes could not be saved.
 bouqueteditor.savingchanges Saving changes. Please wait ...
+bouqueteditor.show Show
 bouqueteditor.switch add/remove
 bouqueteditor.switchmode TV/Radio
+bouqueteditor.unlock_bouquet Unlock bouquet
+bouqueteditor.unlock_channel Unlock channel
 bouquetlist.head Bouquets
 bouquetname.hdtv HD channels
 bouquetname.new New channels
@@ -257,10 +263,10 @@ buildinfo.compiler_flags Compiler flags
 buildinfo.creator Creator
 buildinfo.kernel Kernel version
 buildinfo.menu Build information
-ca_init active CA-System
-ca_init_0 Conax-Card
+ca_init Active CA system
+ca_init_0 Conax card
 ca_init_1 CI module
-ca_init_2 Conax-Card and CI module
+ca_init_2 Conax card and CI module
 cablesetup.provider Cable provider
 camd_control Camd control
 camd_item_cccam_hint CCcam - Softcam
@@ -338,28 +344,28 @@ channellist.show_infobox Show bottom infobox
 channellist.show_res_icon Signalize resolution
 channellist.since since
 channellist.start starts
-ci.check_live_slot Check CI-slot for live-tv use
-ci.clock CI clock (Mhz)
+ci.check_live_slot Check CI slot for live TV use
+ci.clock CI clock
 ci.clock_extra_high extra high
 ci.clock_high high
 ci.clock_normal normal
 ci.delay DVB-CI delay
-ci.empty No CAM in slot
+ci.empty No CI module in slot
 ci.ignore_msg Ignore CA messages
 ci.init_failed CAM init failed
 ci.init_ok CAM init complete
 ci.inserted CAM inserted in slot
-ci.mode Usable CI channel while recording
-ci.mode_0 all channels
-ci.mode_1 same transponder
-ci.mode_2 no other CI channel
+ci.mode Another CI channel
+ci.mode_0 allowed
+ci.mode_1 same transponder only
+ci.mode_2 not allowed
 ci.op Operator profiles
-ci.rec_zapto Zap when recording needs CAM
+ci.rec_zapto Zap when a recording needs the CI module
 ci.removed CAM removed from slot
 ci.reset Reset
 ci.reset_standby Reset after standby
 ci.rpr Relevant PIDs routing
-ci.save_pincode Save pincode
+ci.save_pincode Save the module PIN
 ci.settings Conditional access
 ci.timeout Timeout waiting CI menu ready
 ci.try_decode Try to decode CI channel
@@ -840,7 +846,6 @@ flashupdate.proxyusername_hint2 a empty entry means no proxy-auth
 flashupdate.read_directory_not_exist The backup directory %s \ndoes not exist!
 flashupdate.read_no_available_space The maximum available space in %s \nis %s KB, but there are %s KB required.\n \nThe operation is canceled, please choose another medium!
 flashupdate.read_volume_error The size of the volume %s \ncan not be determined!
-flashupdate.readflash Read whole image
 flashupdate.readflashmtd Read one partition
 flashupdate.ready ready
 flashupdate.reallyflashmtd Do you really want to flash?\n\nIf a error occurs or the image is not\nvalid, the box will not boot after flashing.\n\nImagename: %s\nTarget: %s
@@ -871,7 +876,6 @@ flashupdate.updatemode_internet internet
 flashupdate.updatemode_manual from local update directory
 flashupdate.url_file config file
 flashupdate.versioncheck checking version
-flashupdate.writeflash Write whole image
 flashupdate.writeflashmtd Write one partition
 fontmenu.channellist Channellist
 fontmenu.epg EPG
@@ -1303,42 +1307,35 @@ livestream.head Live streams
 livestream.read_data Loading stream ...
 livestream.resolution Resolution
 livestream.scriptpath Script path
-lua.boolparam_deprecated1 Caution!
-lua.boolparam_deprecated2 The use of number or string
-lua.boolparam_deprecated3 for a Boolean parameter is deprecated.\n                      Please use native bool values eg.
-lua.function_deprecated1 Caution!
-lua.function_deprecated2 Function
-lua.function_deprecated3 is deprecated,\n                      please use
-lua.parameter_deprecated2 Parameter
-lua.versionscheck1 Your Lua API version is too old
-lua.versionscheck2 This requires at least
 mainmenu.audioplayer Audioplayer
 mainmenu.avinputmode HDMI Input (Mode)
 mainmenu.avinputmode_pip HDMI Input (PiP)
 mainmenu.channels Channels
 mainmenu.clearsectionsd Clear EPG cache
-mainmenu.games Games
 mainmenu.head Main menu
-mainmenu.lua Lua Plugins
 mainmenu.media Media
 mainmenu.mediaplayer Mediaplayer
 mainmenu.movieplayer Movieplayer
 mainmenu.pausesectionsd Read EPG
 mainmenu.pictureviewer Picture viewer
+mainmenu.plugins Plugins
+mainmenu.plugins_games Games
+mainmenu.plugins_lua Plugins (Lua)
+mainmenu.plugins_python Plugins (Python)
+mainmenu.plugins_scriptapi Plugins (Lua/Python)
+mainmenu.plugins_shell Shell scripts
+mainmenu.plugins_tools Tools
 mainmenu.poweroff_menu Power off
-mainmenu.python Python Plugins
 mainmenu.radiomode Radio mode
 mainmenu.reboot Reboot
 mainmenu.recording Recording
 mainmenu.recording_start Start
 mainmenu.recording_stop Stop
-mainmenu.scripts Scripts
 mainmenu.service Installation (service)
 mainmenu.settings System settings
 mainmenu.shutdown Shutdown (Deep-standby)
 mainmenu.sleeptimer Sleeptimer
 mainmenu.standby Standby
-mainmenu.tools Tools
 mainmenu.tvmode TV-Mode
 mainmenu.tvradio_switch TV-Radio switch
 mainsettings.audio Audio
@@ -1420,9 +1417,11 @@ menu.hint_cache_txt Start teletext caching after channel switch
 menu.hint_camd_control Softcams and emulators\nStart, stop, version info
 menu.hint_camd_reset Restart the active softcam and/or emulator
 menu.hint_cec_mode CEC mode
+menu.hint_cec_sleep The box goes to standby when the TV switches to another input or turns off
 menu.hint_cec_standby CEC standby
 menu.hint_cec_view_on CEC view ON
 menu.hint_cec_volume Pressing the volume buttons adjusts the volume on the connected audio device
+menu.hint_cec_wakeup The box wakes up when the TV switches to its input or its power key is pressed
 menu.hint_channellist_additional Show additional informations\nin main box
 menu.hint_channellist_enablesdt Enables dynamic channel updates during operation
 menu.hint_channellist_epg_align EPG event align
@@ -1440,8 +1439,8 @@ menu.hint_channellist_show_infobox Show or hide bottom infobox of channellist
 menu.hint_channellist_show_res_icon Show or hide the icon to signalize resolution
 menu.hint_channellogos_setup Configure global channel logos options
 menu.hint_channels Open channel list
-menu.hint_ci Conditional access menu\nto setup your CI CAM or embeded Conax card
-menu.hint_ci_mode Allow switching to these channels while CI recording
+menu.hint_ci Conditional access menu\nto set up your CI module or embedded Conax card
+menu.hint_ci_mode A CI module often descrambles one channel only. Applies to channels with 'Enable CI': a switch during a CI recording, a stream beside the CI channel on screen
 menu.hint_clock_background Show clock with theme's background color
 menu.hint_clock_mode Switch clock on or off
 menu.hint_clock_seconds Show time format with seconds
@@ -1495,8 +1494,8 @@ menu.hint_font_ttx Select font file to use for teletext
 menu.hint_fonts Configure GUI fonts and font sizes
 menu.hint_foot_back Change GUI footer background color
 menu.hint_foot_textcolor Change GUI window footer text color
-menu.hint_games Show list of installed games
 menu.hint_glcd_support Activate/deactivate GraphLCD
+menu.hint_hal_debug Switches the debug output of this libstb-hal component on or off. Takes effect after Neutrino is restarted
 menu.hint_hdd Format and check data storage
 menu.hint_hdd_allow_set_recdir Allow to set new connected devices as a record medium
 menu.hint_hdd_apply Apply sleep/noise parameters
@@ -1644,8 +1643,6 @@ menu.hint_leds_standby LEDs state in soft-standby mode
 menu.hint_leds_tv Working LEDs state
 menu.hint_load Load GUI settings from file
 menu.hint_longkeypress_duration A key press will be considered as "long key press" if it's pressed longer than the specified time.
-menu.hint_lua Run Lua Plugins
-menu.hint_python Run Python Plugins
 menu.hint_make_hdlist Auto-create HD and UHD channel lists based on\nchannel type and name
 menu.hint_make_newlist Create list of recently added channels
 menu.hint_make_removedlist Create list of recently removed channels
@@ -1668,6 +1665,7 @@ menu.hint_misc_energy Enable soft-standby, delayed shutdown\ninactivity timers
 menu.hint_misc_epg Save/load EPG options, EPG cache options\nEPG save directory
 menu.hint_misc_filebrowser Filesystem encoding, file rights\ndeny directory leave
 menu.hint_misc_general Standby-, teletext- and debuglevel-settings
+menu.hint_misc_hal_debug Debug output of libstb-hal by component. Takes effect after Neutrino is restarted
 menu.hint_misc_onlineservices Configure and control online services like Weather, TMDb, OMDb, SHOUTCast and YouTube
 menu.hint_misc_zapit Initial TV/Radio channels
 menu.hint_movie Play movies
@@ -1742,10 +1740,12 @@ menu.hint_osd_preset Choose between screen A and B for different screen setup
 menu.hint_osd_resolution Change OSD resolution
 menu.hint_osd_timing Show OSD element depending on time set or manually on or off.
 menu.hint_other_fonts Change other font sizes
-menu.hint_parentallock_changepin Change PIN code
-menu.hint_parentallock_lockage Select age allowed to watch
+menu.hint_parentallock_bouquetmode Unlocked: a lock on a channel or bouquet locks it. Locked: everything is locked and a lock releases. Switching reverses every lock
+menu.hint_parentallock_changepin The parental PIN of the box, 4 digits. The PIN of a CI module or provider is a separate one
+menu.hint_parentallock_lockage Age from which a programme asks for the PIN. Applies with 'On broadcasted lock' and to web channels with an age in their name, such as '18+'
 menu.hint_parentallock_menu Lock menus with pin code
-menu.hint_parentallock_prompt Configure when system will ask you\nfor PIN code
+menu.hint_parentallock_prompt Never: no prompt. On locked: PIN when switching to a locked channel, in every list. On broadcasted lock: the programme's age rating decides, without one the lock
+menu.hint_parentallock_zaptime For this many minutes a locked channel stays open after the PIN without a new prompt, in a locked bouquet all of its channels
 menu.hint_personalize Enable, disable or Protect menu items\nConfigure color-buttons user menus
 menu.hint_pictureviewer_defdir Default picture viewer directory
 menu.hint_pictureviewer_scaling Picture scaling algorithm
@@ -1755,11 +1755,18 @@ menu.hint_picview View pictures
 menu.hint_plugin_type_games Show games in usermenu at selection 'Plugin types'
 menu.hint_plugin_type_lua Show plugins in usermenu at selection 'Plugin types'
 menu.hint_plugin_type_python Show Python plugins in usermenu at selection 'Plugin types'
-menu.hint_plugin_type_scripts Show scripts in usermenu at selection 'Plugin types'
+menu.hint_plugin_type_shell Show shell scripts in usermenu at selection 'Plugin types'
 menu.hint_plugin_type_tools Show tools in usermenu at selection 'Plugin types'
+menu.hint_plugins Run plugins
 menu.hint_plugins_control Plugin settings and management of installed plugins
+menu.hint_plugins_games Show list of installed games
 menu.hint_plugins_hdd_dir Select directory to load\nplugins from
 menu.hint_plugins_hide Hide or show integrated plugins or plugins in user menus
+menu.hint_plugins_lua Run Lua Plugins
+menu.hint_plugins_python Run Python Plugins
+menu.hint_plugins_scriptapi Run Lua and Python plugins
+menu.hint_plugins_shell Run shell scripts
+menu.hint_plugins_tools Run tools
 menu.hint_power_leds Configure power-button LEDs behavior
 menu.hint_poweroff_menu Opens a submenu with power options: shutdown, standby, reboot, sleeptimer, energy settings and plugins.
 menu.hint_pref_lang Select preferred audio and EPG language\nselect 'none' to disable
@@ -1911,7 +1918,6 @@ menu.hint_screenshot_res Screenshot size: current channel's video size\nor OSD s
 menu.hint_screenshot_scale For video+OSD screenshots, scale to video size
 menu.hint_screenshot_setup Configure screenshots options
 menu.hint_screenshot_video Include live video in screenshot
-menu.hint_scripts Run scripts
 menu.hint_selected_back Change selected item background color
 menu.hint_selected_text Change selected item text color
 menu.hint_service Tuner setup, service scan,\nbouquet editor, software upgrade
@@ -1950,7 +1956,6 @@ menu.hint_timers Add/Remove/Edit scheduled\nrecording, reminders etc.
 menu.hint_timezone Select your timezone
 menu.hint_tmdb_api_key Type your TMDb API key. An empty input disables TMDb support
 menu.hint_tmdb_enabled Enable or disable TMDb support (themoviedb.org)
-menu.hint_tools Run tools
 menu.hint_tvmode Switch box to TV mode
 menu.hint_tvradio_switch Switches between TV and Radio mode
 menu.hint_uni_setup Configuration of unicable frequency, user band and pin
@@ -2000,6 +2005,7 @@ menu.hint_webradio_setup WebRadio channels configured here will be available in 
 menu.hint_webradio_xml_auto Auto-load all existing WebRadio files from %s/ and %s/
 menu.hint_webtv_setup WebTV channels configured here will be available in the standard channel lists.
 menu.hint_webtv_xml_auto Auto-load all existing WebTV files from %s/ and %s/
+menu.hint_webtv_xml_mediathek Load the livestreams of the Mediathek as WebTV list, without starting the plugin
 menu.hint_window_size Channellist, EPG-infos and some other windows are scaled by this factor
 menu.hint_xmltv_setup Configure XMLTV files with EPG data to describe TV listings
 menu.hint_youtube_api_key Type your YouTube API key. An empty input disables YouTube support
@@ -2015,6 +2021,7 @@ messagebox.discard Discard changes?
 messagebox.error Error
 messagebox.exit Exit
 messagebox.feature_not_supported Feature is not supported. Please contact your firmware provider!
+messagebox.from Message from %s
 messagebox.info Information
 messagebox.need_reboot The box must be restarted to make the changes effective.\nRestart now?
 messagebox.no No
@@ -2042,7 +2049,7 @@ miscsettings.epg_extendedcache_hint2 be cached? Set in hours.
 miscsettings.epg_head EPG
 miscsettings.epg_max_events Max. Events
 miscsettings.epg_max_events_hint1 How many events should be stored?
-miscsettings.epg_max_events_hint2 normaly 6000, 0 to disable limit
+miscsettings.epg_max_events_hint2 normally 30000, 0 to disable limit
 miscsettings.epg_old_events EPG remove after (hours)
 miscsettings.epg_old_events_hint1 How long will EPG data be stored after they timed out?
 miscsettings.epg_old_events_hint2 Set in hours.
@@ -2062,6 +2069,16 @@ miscsettings.epg_scan_live Live
 miscsettings.epg_scan_sel Selected
 miscsettings.epg_scan_standby Standby
 miscsettings.general General
+miscsettings.hal_debug libstb-hal debug output
+miscsettings.hal_debug_audio Audio
+miscsettings.hal_debug_ca CA
+miscsettings.hal_debug_demux Demux
+miscsettings.hal_debug_init Initialisation (init)
+miscsettings.hal_debug_play Playback (play)
+miscsettings.hal_debug_player Player (libeplayer3)
+miscsettings.hal_debug_power Power management (power)
+miscsettings.hal_debug_record Recording (record)
+miscsettings.hal_debug_video Video
 miscsettings.head Extended settings
 miscsettings.infobar Infobar
 miscsettings.infobar_analogclock Analog clock
@@ -2514,6 +2531,8 @@ opkg.install.local.package Install local package
 opkg.messagebox.please.wait Please wait...!
 opkg.messagebox.reinstall Re-install %s?
 opkg.messagebox.remove Remove %s?
+opkg.messagebox.remove.recommended %s is only recommended by: %s\nNo installed package needs it. Remove it?
+opkg.messagebox.remove.required %s can not be removed, it is needed by: %s
 opkg.messagebox.size.error Not enough free memory available for this package!
 opkg.messagebox.updates.available Package update(s) available!
 opkg.separator.packages.available Available packages
@@ -2540,13 +2559,16 @@ options.stop stop
 options.unlimited unlimited
 osd.preset_screen_a Screen 1
 osd.preset_screen_b Screen 2
+parentallock.bedit_pin_hint The bouquet editor opens afterwards
 parentallock.bouquetmode Bouquets are default
+parentallock.bouquetmode_confirm Switching reverses the effect of every lock: locked channels and bouquets become free, free ones locked.\nReally switch the default?
 parentallock.changepin change PIN code
 parentallock.changepin_hint1 Enter your new parental lock pin code here!
-parentallock.changetolocked on locked bouquets
+parentallock.changetolocked on locked channels and bouquets
 parentallock.defaultlocked locked
 parentallock.defaultunlocked unlocked
-parentallock.head Enter Parental Lock PIN code
+parentallock.head Parental PIN of the box
+parentallock.listedit_pin_hint The channel list can be edited afterwards
 parentallock.lockage lock program
 parentallock.lockage12 from 12 years up
 parentallock.lockage16 from 16 years up
@@ -2554,6 +2576,8 @@ parentallock.lockage18 from 18 years up
 parentallock.lockedchannel Locked sender
 parentallock.lockedprogram Locked program (from %d years up)
 parentallock.menu Menu Security
+parentallock.menu_pin_hint The parental lock menu opens afterwards
+parentallock.moviebrowser_pin_hint The parental lock of the movie browser opens afterwards
 parentallock.never never
 parentallock.onsignal on broadcasted lock
 parentallock.parentallock Parental lock
@@ -2650,7 +2674,7 @@ plugintype.disabled Disabled
 plugintype.game Game
 plugintype.lua Lua plugin
 plugintype.python Python plugin
-plugintype.script Script
+plugintype.shell Shell script
 plugintype.tool Tool
 poweroff.rec_protected Recordings protected
 quadpip QuadPiP
@@ -2872,6 +2896,15 @@ screenshot.res Resolution
 screenshot.scale Scale
 screenshot.tv TV resolution
 screenshot.video Video in the background
+scriptapi.boolparam_deprecated1 Caution!
+scriptapi.boolparam_deprecated2 The use of number or string
+scriptapi.boolparam_deprecated3 for a Boolean parameter is deprecated.\n                      Please use native bool values eg.
+scriptapi.function_deprecated1 Caution!
+scriptapi.function_deprecated2 Function
+scriptapi.function_deprecated3 is deprecated,\n                      please use
+scriptapi.parameter_deprecated2 Parameter
+scriptapi.versionscheck1 The script's API version is too old
+scriptapi.versionscheck2 This requires at least
 servicemenu.getplugins Reload plugins
 servicemenu.getplugins_hint Reloading plugins,\nplease be patient.
 servicemenu.head Service
@@ -3071,6 +3104,7 @@ unit.decimal .
 unit.long.years years
 unit.short.hour h
 unit.short.megabyte MB
+unit.short.megahertz MHz
 unit.short.millisecond ms
 unit.short.minute min
 unit.short.percent %
@@ -3134,12 +3168,14 @@ videomenu.hdmi_cec_mode Receiver to use
 videomenu.hdmi_cec_mode_off no
 videomenu.hdmi_cec_mode_recorder as Sat/Cable PVR
 videomenu.hdmi_cec_mode_tuner as Sat/Cable STB
+videomenu.hdmi_cec_sleep Standby on TV input change
 videomenu.hdmi_cec_standby Enable CEC standby
 videomenu.hdmi_cec_view_on Enable CEC View on
 videomenu.hdmi_cec_vol_audiosystem Audiosystem
 videomenu.hdmi_cec_vol_off off
 videomenu.hdmi_cec_vol_tv TV
 videomenu.hdmi_cec_volume CEC volume control
+videomenu.hdmi_cec_wakeup Wake up on TV input select
 videomenu.hdmi_colorimetry Color profile
 videomenu.hdmi_colorimetry_auto auto
 videomenu.hdmi_colorimetry_bt2020cl BT 2020 CL
@@ -3219,6 +3255,7 @@ webtv.head WebTV
 webtv.stream_restart_attempts Stream restarts after connection reset
 webtv.xml WebTV files
 webtv.xml.auto Auto-load WebTV files
+webtv.xml.mediathek Mediathek livestreams
 window_size Window size in %
 window_size_height Window height in %
 window_size_width Window width in %

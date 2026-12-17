@@ -22,7 +22,7 @@
 
 #include "coreapi/box/apply_ci.h"
 
-#include <hardware/ca.h>
+#include <ca_hal.h>
 #include <zapit/capmt.h>
 
 namespace coreapi
@@ -36,11 +36,11 @@ class RealCiControl : public CiControl
 	public:
 		Status setClock(int slot, int mhz)
 		{
-#if HAVE_LIBSTB_HAL
-			cCA::GetInstance()->SetTSClock(mhz * 1000000, slot);
-#else
+#if HAVE_CST_HARDWARE
 			(void) slot;
 			cCA::GetInstance()->SetTSClock(mhz * 1000000);
+#else
+			cCA::GetInstance()->SetTSClock(mhz * 1000000, slot);
 #endif
 			return Status::Ok;
 		}
@@ -68,21 +68,21 @@ class RealCiControl : public CiControl
 
 		Status setOperator(int slot, int on)
 		{
-#if HAVE_LIBSTB_HAL
-			cCA::GetInstance()->SetCIOperator(on, slot);
-#else
+#if HAVE_CST_HARDWARE
 			(void) slot;
 			(void) on;
+#else
+			cCA::GetInstance()->SetCIOperator(on, slot);
 #endif
 			return Status::Ok;
 		}
 
 		Status setCheckLiveSlot(int on)
 		{
-#if HAVE_LIBSTB_HAL
-			cCA::GetInstance()->setCheckLiveSlot(on);
-#else
+#if HAVE_CST_HARDWARE
 			(void) on;
+#else
+			cCA::GetInstance()->setCheckLiveSlot(on);
 #endif
 			return Status::Ok;
 		}

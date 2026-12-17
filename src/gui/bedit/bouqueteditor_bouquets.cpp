@@ -49,10 +49,13 @@ CBEBouquetWidget::CBEBouquetWidget()
 	origPosition = 0;
 	newPosition = 0;
 	bouquetsChanged = 0;
+	unsettled = 0;
 	selected = 0;
 	liststart = 0;
 	state = beDefault;
 	Bouquets = NULL;
+	foot_hide = NONEXISTANT_LOCALE;
+	foot_lock = NONEXISTANT_LOCALE;
 
 	int iw, ih;
 	action_icon_width = 0;
@@ -135,6 +138,8 @@ void CBEBouquetWidget::paintItems()
 	int current_page;
 	getScrollBarData(&total_pages, &current_page, Bouquets->size(), items_count, selected);
 	paintScrollBar(x + width - SCROLLBAR_WIDTH, y + header_height, SCROLLBAR_WIDTH, body_height, total_pages, current_page);
+
+	paintFoot(true);
 }
 
 void CBEBouquetWidget::paintHead()
@@ -142,21 +147,38 @@ void CBEBouquetWidget::paintHead()
 	CBEGlobals::paintHead(g_Locale->getText(LOCALE_BOUQUETLIST_HEAD), NEUTRINO_ICON_EDIT);
 }
 
-const struct button_label CBEBouquetWidgetButtons[] =
+void CBEBouquetWidget::paintFoot(bool changed_only)
 {
-	{ NEUTRINO_ICON_BUTTON_RED,	LOCALE_BOUQUETEDITOR_DELETE	},
-	{ NEUTRINO_ICON_BUTTON_GREEN,	LOCALE_BOUQUETEDITOR_ADD	},
-	{ NEUTRINO_ICON_BUTTON_YELLOW,	LOCALE_BOUQUETEDITOR_MOVE	},
-	{ NEUTRINO_ICON_BUTTON_BLUE,	LOCALE_BOUQUETEDITOR_RENAME	},
-	{ NEUTRINO_ICON_BUTTON_PAUSE,	LOCALE_BOUQUETEDITOR_HIDE	},
-	{ NEUTRINO_ICON_BUTTON_STOP,	LOCALE_BOUQUETEDITOR_LOCK	}
-};
+	// The hide and the lock key say what they do to the bouquet under the
+	// cursor. The lock is read against the default, as the icon of the row.
+	neutrino_locale_t hide = LOCALE_BOUQUETEDITOR_HIDE;
+	neutrino_locale_t lock = LOCALE_BOUQUETEDITOR_LOCK;
+	if (Bouquets && selected < Bouquets->size())
+	{
+		if ((*Bouquets)[selected]->bHidden)
+			hide = LOCALE_BOUQUETEDITOR_SHOW;
+		if ((*Bouquets)[selected]->bLocked != g_settings.parentallock_defaultlocked)
+			lock = LOCALE_BOUQUETEDITOR_UNLOCK_BOUQUET;
+		else
+			lock = LOCALE_BOUQUETEDITOR_LOCK_BOUQUET;
+	}
+	if (changed_only && hide == foot_hide && lock == foot_lock)
+		return;
+	foot_hide = hide;
+	foot_lock = lock;
 
-void CBEBouquetWidget::paintFoot()
-{
-	size_t numbuttons = sizeof(CBEBouquetWidgetButtons)/sizeof(CBEBouquetWidgetButtons[0]);
+	const struct button_label buttons[] =
+	{
+		{ NEUTRINO_ICON_BUTTON_RED,	LOCALE_BOUQUETEDITOR_DELETE	},
+		{ NEUTRINO_ICON_BUTTON_GREEN,	LOCALE_BOUQUETEDITOR_ADD	},
+		{ NEUTRINO_ICON_BUTTON_YELLOW,	LOCALE_BOUQUETEDITOR_MOVE	},
+		{ NEUTRINO_ICON_BUTTON_BLUE,	LOCALE_BOUQUETEDITOR_RENAME	},
+		{ NEUTRINO_ICON_BUTTON_PAUSE,	hide				},
+		{ NEUTRINO_ICON_BUTTON_STOP,	lock				}
+	};
+	size_t numbuttons = sizeof(buttons)/sizeof(buttons[0]);
 
-	CBEGlobals::paintFoot(numbuttons, CBEBouquetWidgetButtons);
+	CBEGlobals::paintFoot(numbuttons, buttons);
 }
 
 void CBEBouquetWidget::updateSelection(unsigned int newpos)
@@ -179,6 +201,7 @@ void CBEBouquetWidget::updateSelection(unsigned int newpos)
 		{
 			paintItem(prev_selected - liststart);
 			paintItem(selected - liststart);
+			paintFoot(true);
 		}
 	}
 	else
@@ -194,8 +217,37 @@ int CBEBouquetWidget::exec(CMenuTarget* parent, const std::string & /*actionKey*
 
 	int res = menu_return::RETURN_REPAINT;
 
+	/* open already, below the window this was reached from: a second one
+	   would hold and save the same lists */
+	if (CNeutrinoApp::getInstance()->holdingSystemMsgs())
+		return res;
+
 	if (parent)
 		parent->hide();
+
+	/* The parental PIN first, unless PINs are never asked: the editor
+	   sets and lifts the locks of channels and bouquets, which count in
+	   every mode that asks. Asked on every opening, with nothing of the
+	   editor held yet. */
+	if (g_settings.parentallock_prompt != PARENTALLOCK_PROMPT_NEVER)
+	{
+		const int pin = askParentalPin(LOCALE_PARENTALLOCK_BEDIT_PIN_HINT);
+		if (pin != menu_return::RETURN_NONE)
+			return pin;
+	}
+
+	/* Held until this returns, past the save or the discard: until then the
+	   bouquets carry changes of this editor that no file holds yet, and the
+	   editor points into them. */
+	coreapi::editgate::BoxEdit edit;
+	if (!CNeutrinoApp::getInstance()->takeBouquetEdit(edit))
+		return res;
+	/* Standby, shutdown, a restart and the like wait from here on until the
+	   editors are closed and their changes saved, and run after exec. */
+	CNeutrinoApp::SystemMsgHold hold;
+	state = beDefault;
+	leave_all = false;
+	unsettled = 0;
 
 	bool loop = true;
 
@@ -220,7 +272,8 @@ int CBEBouquetWidget::exec(CMenuTarget* parent, const std::string & /*actionKey*
 	else
 	{
 		loop = false;
-		DisplayErrorMessage("No channels available");
+		if (showError("No channels available"))
+			leave_all = true;
 	}
 
 	bouquetsChanged = false;
@@ -229,6 +282,11 @@ int CBEBouquetWidget::exec(CMenuTarget* parent, const std::string & /*actionKey*
 
 	while (loop)
 	{
+		if (mustLeave())
+		{
+			leaveNow();
+			break;
+		}
 		g_RCInput->getMsgAbsoluteTimeout(&msg, &data, &timeoutEnd);
 
 		if (msg <= CRCInput::RC_MaxRC)
@@ -357,7 +415,8 @@ int CBEBouquetWidget::exec(CMenuTarget* parent, const std::string & /*actionKey*
 #endif
 
 					CBEChannelWidget* channelWidget = new CBEChannelWidget(ChannelWidgetCaption, selected);
-					channelWidget->exec(this, "");
+					if (channelWidget->exec(this, "") == menu_return::RETURN_EXIT_ALL)
+						leave_all = true;
 					selected = channelWidget->getBouquet();
 					if (channelWidget->hasChanged())
 						bouquetsChanged = true;
@@ -395,11 +454,18 @@ int CBEBouquetWidget::exec(CMenuTarget* parent, const std::string & /*actionKey*
 		}
 		else
 		{
-			CNeutrinoApp::getInstance()->handleMsg(msg, data);
+			if (CNeutrinoApp::getInstance()->handleMsg(msg, data) & messages_return::cancel_all)
+				leave_all = true;
 		}
 	}
+	// also for a message held while the editor closed the ordinary way
+	if (mustLeave())
+		res = menu_return::RETURN_EXIT_ALL;
 	hide();
 	ResetModules();
+	// A save or discard the daemon did not confirm keeps the gate until it does.
+	if (unsettled)
+		CNeutrinoApp::getInstance()->keepUntilSettled(edit, unsettled);
 	return res;
 }
 
@@ -542,13 +608,15 @@ std::string CBEBouquetWidget::inputName(const char * const defaultName, const ne
 	std::string Name = defaultName;
 
 	CKeyboardInput * nameInput = new CKeyboardInput(caption, &Name);
-	nameInput->exec(this, "");
+	// closed unsaved, the input hands the old name back
+	if (nameInput->exec(this, "") == menu_return::RETURN_EXIT_ALL)
+		leave_all = true;
 	delete nameInput;
 
 	return std::string(Name);
 }
 
-void CBEBouquetWidget::saveChanges()
+void CBEBouquetWidget::saveChanges(bool show_error)
 {
 	CHintBox hintBox(LOCALE_BOUQUETEDITOR_NAME, g_Locale->getText(LOCALE_BOUQUETEDITOR_SAVINGCHANGES), 480); // UTF-8
 	hintBox.paint();
@@ -562,7 +630,8 @@ void CBEBouquetWidget::saveChanges()
 	   Still under the box that says it is saving, because it waits for the
 	   channel stack to have finished numbering the lists again, and that is
 	   part of the saving rather than something after it. */
-	(void) coreapi::channels::announceBouquetsChanged();
+	if (!coreapi::channels::announceBouquetsChanged().ok())
+		unsettled |= CNeutrinoApp::SETTLED_PUBLISH;
 
 	hintBox.hide();
 
@@ -570,9 +639,18 @@ void CBEBouquetWidget::saveChanges()
 	// nowhere: what was moved or renamed is in the running list and in no file.
 	if (!saved)
 	{
-		DisplayErrorMessage(g_Locale->getText(LOCALE_BOUQUETEDITOR_SAVEFAILED));
 		printf("[bouqueteditor] saving the bouquet files failed\n");
+		if (show_error && showError(g_Locale->getText(LOCALE_BOUQUETEDITOR_SAVEFAILED)))
+			leave_all = true;
 	}
+}
+
+void CBEBouquetWidget::leaveNow()
+{
+	if (state == beMoving)
+		finishMoveBouquet();
+	if (bouquetsChanged)
+		saveChanges(false);
 }
 
 void CBEBouquetWidget::discardChanges()
@@ -580,5 +658,17 @@ void CBEBouquetWidget::discardChanges()
 	CHintBox hintBox(LOCALE_BOUQUETEDITOR_NAME, g_Locale->getText(LOCALE_BOUQUETEDITOR_DISCARDINGCHANGES), 480); // UTF-8
 	hintBox.paint();
 	g_Zapit->restoreBouquets();
+	/* The changes thrown away were in the running list while the editor was
+	   open, so a reader over the network may hold them; and the daemon reads
+	   the files back into new bouquets and says nothing to the screens, whose
+	   lists still point at the old ones. Both are told once the daemon has
+	   confirmed that it read the files back: readers under the box that says
+	   it is discarding, the screens by the event they rebuild on, as after a
+	   save. Without that answer the lists may still be in the middle of it,
+	   and the thread that keeps the hold tells both once it has come. */
+	if (coreapi::channels::announceBouquetsChanged().ok())
+		g_RCInput->postMsg(NeutrinoMessages::EVT_BOUQUETSCHANGED, 0);
+	else
+		unsettled |= CNeutrinoApp::SETTLED_PUBLISH | CNeutrinoApp::SETTLED_REBUILD;
 	hintBox.hide();
 }

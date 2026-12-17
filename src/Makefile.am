@@ -7,20 +7,16 @@ AM_CPPFLAGS = \
 	-I$(top_builddir) \
 	-I$(top_srcdir) \
 	-I$(top_srcdir)/lib \
-	-I$(top_srcdir)/src/include \
 	-I$(top_srcdir)/lib/connection \
-	-I$(top_srcdir)/lib/libeventserver \
-	-I$(top_srcdir)/lib/libconfigfile \
-	-I$(top_srcdir)/lib/libnet \
-	-I$(top_srcdir)/lib/xmltree \
-	-I$(top_srcdir)/lib/libmd5sum \
-	-I$(top_srcdir)/lib/libupnpclient \
 	-I$(top_srcdir)/lib/jsoncpp \
-	@SIGC_CFLAGS@ \
-	@FREETYPE_CFLAGS@ \
+	-I$(top_srcdir)/lib/libconfigfile \
+	-I$(top_srcdir)/lib/libeventserver \
+	-I$(top_srcdir)/src/include \
 	@AVFORMAT_CFLAGS@ \
+	@FREETYPE_CFLAGS@ \
+	@HWLIB_CFLAGS@ \
 	@LUA_CFLAGS@ \
-	@HWLIB_CFLAGS@
+	@SIGC_CFLAGS@
 
 if USE_PUGIXML
 PUGIXML_LIBS = -lpugixml
@@ -96,7 +92,11 @@ endif
 
 # Archives resolve left to right and the dependency is circular: the HTTP
 # layer needs coreapi, coreapi needs the channel, schedule and timer
-# archives. They are therefore named again behind it.
+# archives. They are therefore named again behind it. The gui widget,
+# components and pictureviewer archives are named once more after the script
+# API for the same reason: the coverflow card stands in them, and only the
+# script API asks for it - an archive answers only what something already on
+# the line has asked for.
 #
 # The script API stands behind the bindings, and not in the gui archive that
 # they are read from: a binding asks for the window it makes after that archive
@@ -131,6 +131,9 @@ neutrino_LDADD = \
 	$(LUALIBS) \
 	$(PYTHONLIBS) \
 	scriptapi/libneutrino_scriptapi.a \
+	gui/widget/libneutrino_gui_widget.a \
+	gui/components/libneutrino_gui_components.a \
+	driver/pictureviewer/libneutrino_pictureviewer.a \
 	eitd/libsectionsd.a \
 	gui/volumebar.o \
 	driver/libneutrino_driver.a \
@@ -201,6 +204,10 @@ if ENABLE_FRIBIDI
 neutrino_LDADD += -lfribidi
 endif
 
+if ENABLE_WEBP
+neutrino_LDADD += @WEBP_LIBS@
+endif
+
 if ENABLE_LUA
 neutrino_LDADD += @LUA_LIBS@
 endif
@@ -214,9 +221,14 @@ neutrino_LDADD += \
 	$(top_builddir)/lib/libupnpclient/libupnpclient.a
 endif
 
-if BOXTYPE_CST
+# Every box links libstb-hal; on a coolstream ahead of libcoolstream, whose
+# functions its get_hwcaps() calls.
 neutrino_LDADD += \
-	$(top_builddir)/lib/hardware/coolstream/libhwcaps.a
+	-lstb-hal
+neutrino_LDFLAGS = \
+	$(STB_HAL_LIB)
+
+if BOXTYPE_CST
 if ENABLE_LIBCOOLSTREAM_STATIC
 neutrino_LDADD += -lca-sc
 neutrino_LDADD += @LIBCOOLSTREAM_STATIC_DIR@/libcoolstream.a
@@ -233,13 +245,6 @@ endif
 if BOXMODEL_CST_HD2
 neutrino_LDADD += -liconv
 endif
-endif
-
-if HAVE_LIBSTB_HAL
-neutrino_LDADD += \
-	-lstb-hal
-neutrino_LDFLAGS = \
-	$(STB_HAL_LIB)
 endif
 
 neutrino_LDADD += \

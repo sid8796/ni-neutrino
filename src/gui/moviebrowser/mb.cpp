@@ -260,4 +260,10 @@ void CMovieBrowser::init(void)
 
 	m_doRefresh = false;
 	m_doLoadMovies = false;
+
+	m_deferInfo = false;
+	m_infoPending = false;
+	m_infoPendingEnd = 0;
+	m_infoInterruptible = false;
+	m_info1Paged = false;
 }

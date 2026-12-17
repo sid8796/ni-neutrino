@@ -50,6 +50,7 @@
 //#include <string>
 #include <vector>
 #include <list>
+#include <set>
 #include <memory>
 
 #include <gui/widget/textbox.h>
@@ -187,6 +188,15 @@ class CMovieBrowser : public CMenuTarget, public CProgressSignals
 		bool m_doRefresh;
 		bool m_doLoadMovies;
 
+		/* Scrolling with a key held: the info pane (cover, text, hdd level)
+		   of the movie selected is fetched once the key is let go, not for
+		   every movie passed on the way. */
+		bool m_deferInfo;          // the key in hand is such a scroll step
+		bool m_infoPending;        // the info pane shows another movie than the one selected
+		uint64_t m_infoPendingEnd; // when it is fetched at the latest, monotonic us
+		bool m_infoInterruptible;  // the fetch running gives way to a key pressed meanwhile
+		bool m_info1Paged;         // the info box below the list was paged on from its first page
+
 		MI_MOVIE_INFO* m_movieSelectionHandler;
 		int m_currentStartPos;
 		std::string m_selectedDir;
@@ -237,7 +247,7 @@ class CMovieBrowser : public CMenuTarget, public CProgressSignals
 		MI_MOVIE_INFO* getCurrentMovieInfo(void){return(m_movieSelectionHandler);}; //P1 return start position in [s]
 		void fileInfoStale(void); // call this function to force the Moviebrowser to reload all movie information from HD
 
-		bool readDir(const std::string & dirname, CFileList* flist);
+		bool readDir(const std::string & dirname, CFileList* flist, std::set<std::string> *xmlNames = NULL);
 
 		bool delFile(CFile& file);
 		int  getMenuRet() { return menu_ret; }
@@ -336,6 +346,12 @@ class CMovieBrowser : public CMenuTarget, public CProgressSignals
 		std::string replaceInGUI(std::string text);
 		bool getMovieInfoItem(MI_MOVIE_INFO& movie_info, MB_INFO_ITEM item, std::string* item_string);
 		void updateMovieSelection(void);
+		bool isScrollKey(neutrino_msg_t msg);
+		bool isSelectionKey(neutrino_msg_t msg);
+		bool deferMovieInfo(neutrino_msg_t msg);
+		void deferMovieInfoUntil(uint64_t end);
+		void refreshPendingMovieInfo(bool interruptible = false);
+		bool infoInterrupted(void);
 		void updateInfoSelection(void);
 		void updateFilterSelection(void);
 		void updateSerienames(void);
@@ -345,7 +361,7 @@ class CMovieBrowser : public CMenuTarget, public CProgressSignals
 		void clearListLines();
 		void clearSelection();
 		bool supportedExtension(CFile &file);
-		bool addFile(CFile &file, int dirItNr);
+		bool addFile(CFile &file, int dirItNr, bool hasXml = true);
 
 		void changeBrowserHeight(CMenuForwarder* fw1, CMenuForwarder* fw2);
 };

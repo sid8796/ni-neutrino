@@ -28,10 +28,10 @@
 #include <system/debug.h>
 #include <gui/movieplayer.h>
 #include <gui/widget/msgbox.h>
-#include <zapit/zapit.h>
-#include <hardware/video.h>
+#include <video_hal.h>
 #include <neutrino.h>
-#include <driver/screenshot.h>
+
+#include <scriptapi/script_video.h>
 
 #include "luainstance.h"
 #include "lua_video.h"
@@ -70,6 +70,7 @@ void CLuaInstVideo::LuaVideoRegister(lua_State *L)
 		{ "createChannelIDfromUrl", CLuaInstVideo::createChannelIDfromUrl },
 		{ "getNeutrinoMode",        CLuaInstVideo::getNeutrinoMode },
 		{ "setSinglePlay",          CLuaInstVideo::setSinglePlay },
+		{ "setLive",                CLuaInstVideo::setLive },
 		{ "__gc",                   CLuaInstVideo::VideoDelete },
 #ifdef SCREENSHOT
 		{ "Screenshot",				CLuaInstVideo::Screenshot },
@@ -140,6 +141,24 @@ int CLuaInstVideo::StopPicture(lua_State *L)
 	return 0;
 }
 
+/* The info function of a script is a name in its lua_State, so the player is
+ * told here; the play itself stands in the script API. */
+class CLuaPlayHook : public ScriptVideo::PlayHook
+{
+	public:
+		lua_State *L;
+		bool haveFunc;
+		CLuaPlayHook(lua_State *_L, bool _haveFunc) : L(_L), haveFunc(_haveFunc) {}
+		void infoFunc(bool on)
+		{
+			if (on) {
+				if (haveFunc)
+					CMoviePlayerGui::getInstance().setLuaInfoFunc(L, true);
+			} else
+				CMoviePlayerGui::getInstance().setLuaInfoFunc(L, false);
+		}
+};
+
 int CLuaInstVideo::PlayFile(lua_State *L)
 {
 	/* workaround for deprecated functions */
@@ -174,19 +193,27 @@ int CLuaInstVideo::PlayFile(lua_State *L)
 		printf("CLuaInstVideo::%s: argument 4 %s\n", __func__, errmsg);
 			return 0;
 	}
+	/* argument 6: drmhandler parameters, a JSON object as string; nil for none */
+	if(numargs > 6 && !lua_isnil(L,7) && !lua_isstring(L,7)){
+		printf("CLuaInstVideo::%s: argument 6 %s\n", __func__, errmsg);
+			return 0;
+	}
 
 	bool sp = false;
+	bool live = false;
+	std::vector<ScriptVideo::Programme> programmes;
 	if (luaL_testudata(L, 1, LUA_CLASSNAME) == NULL)
-		if (D)
+		if (D) {
 			sp = D->singlePlay;
-	if ((sp == false) && (CMoviePlayerGui::getInstance().getBlockedFromPlugin() == false))
-		CMoviePlayerGui::getInstance().setBlockedFromPlugin(true);
-
+			live = D->live;
+			programmes = D->programmes;
+		}
 	const char *title;
 	const char *info1 = "";
 	const char *info2 = "";
 	const char *fname;
 	const char *fname2 = "";
+	const char *drmparams = "";
 
 	title = luaL_checkstring(L, 2);
 	fname = luaL_checkstring(L, 3);
@@ -196,20 +223,13 @@ int CLuaInstVideo::PlayFile(lua_State *L)
 		info2 = luaL_checkstring(L, 5);
 	if (numargs > 5)
 		fname2 = luaL_checkstring(L, 6);
+	if (numargs > 6 && !lua_isnil(L, 7))
+		drmparams = luaL_checkstring(L, 7);
 	printf("CLuaInstVideo::%s: title %s file %s\n", __func__, title, fname);
-	std::string st(title);
-	std::string si1(info1);
-	std::string si2(info2);
-	std::string sf(fname);
-	std::string sf2(fname2);
-	if (D != NULL && !D->infoFunc.empty())
-		CMoviePlayerGui::getInstance().setLuaInfoFunc(L, true);
-	CMoviePlayerGui::getInstance().SetFile(st, sf, si1, si2,sf2);
-	CMoviePlayerGui::getInstance().exec(NULL, "http_lua");
-	CMoviePlayerGui::getInstance().setLuaInfoFunc(L, false);
+	CLuaPlayHook hook(L, D != NULL && !D->infoFunc.empty());
+	int ret = ScriptVideo::playFile(sp, title, fname, info1, info2, fname2, &hook, drmparams, live, programmes);
 	if (D != NULL && !D->infoFunc.empty())
 		D->infoFunc = "";
-	int ret = CMoviePlayerGui::getInstance().getKeyPressed();
 	lua_pushinteger(L, ret);
 	return 1;
 }
@@ -270,12 +290,7 @@ int CLuaInstVideo::zapitStopPlayBack(lua_State *L)
 	int numargs = lua_gettop(L);
 	if (numargs > 1)
 		stop = _luaL_checkbool(L, 2);
-	if (stop) {
-		CMoviePlayerGui::getInstance().stopPlayBack();
-		g_Zapit->stopPlayBack();
-	}
-	else
-		g_Zapit->startPlayBack();
+	ScriptVideo::stopPlayBack(stop);
 	return 0;
 }
 
@@ -289,9 +304,7 @@ int CLuaInstVideo::channelRezap(lua_State *L)
 	}
 	/* CLuaVideo *D = VideoCheckData(L, 1);
 	if (!D) return 0; */
-	CNeutrinoApp::getInstance()->channelRezap();
-	if (CNeutrinoApp::getInstance()->getMode() == NeutrinoModes::mode_radio)
-		CFrameBuffer::getInstance()->showFrame("radiomode.jpg");
+	ScriptVideo::channelRezap();
 	return 0;
 }
 
@@ -318,11 +331,7 @@ int CLuaInstVideo::createChannelIDfromUrl(lua_State *L)
 		return 1;
 	}
 
-	t_channel_id id = CREATE_CHANNEL_ID(0, 0, 0, url);
-	char id_str[17];
-	snprintf(id_str, sizeof(id_str), "%" PRIx64, id);
-
-	lua_pushstring(L, id_str);
+	lua_pushstring(L, ScriptVideo::channelIdOfUrl(url).c_str());
 	return 1;
 }
 
@@ -344,6 +353,57 @@ int CLuaInstVideo::setSinglePlay(lua_State *L)
 		mode = _luaL_checkbool(L, 2);
 
 	D->singlePlay = mode;
+	return 0;
+}
+
+/* v:setLive(mode=true), v:setLive(true, start, end), v:setLive(true,
+   schedule): the plays that follow are of a live stream, with the times
+   of its programme or a schedule { {start, end, title}, ... }; see
+   ScriptVideo in scriptapi/script_video.h for all of it */
+int CLuaInstVideo::setLive(lua_State *L)
+{
+	CLuaVideo *D = VideoCheckData(L, 1);
+	if (!D) return 0;
+	bool mode = true;
+	int numargs = lua_gettop(L);
+	if (numargs > 1)
+		mode = _luaL_checkbool(L, 2);
+
+	D->live = mode;
+	D->programmes.clear();
+	if (!mode)
+		return 0;
+
+	if (numargs > 2 && lua_istable(L, 3))
+	{
+		int n = (int)lua_rawlen(L, 3);
+		for (int i = 1; i <= n; i++)
+		{
+			lua_rawgeti(L, 3, i);
+			if (lua_istable(L, -1))
+			{
+				ScriptVideo::Programme p;
+				lua_rawgeti(L, -1, 1);
+				p.start = (time_t)lua_tointeger(L, -1);
+				lua_rawgeti(L, -2, 2);
+				p.end = (time_t)lua_tointeger(L, -1);
+				lua_rawgeti(L, -3, 3);
+				if (lua_isstring(L, -1))
+					p.title = lua_tostring(L, -1);
+				lua_pop(L, 3);
+				D->programmes.push_back(p);
+			}
+			lua_pop(L, 1);
+		}
+	}
+	else
+	{
+		ScriptVideo::Programme p;
+		p.start = (numargs > 2 && !lua_isnil(L, 3)) ? (time_t)luaL_checkinteger(L, 3) : 0;
+		p.end = (numargs > 3 && !lua_isnil(L, 4)) ? (time_t)luaL_checkinteger(L, 4) : 0;
+		if (p.start > 0 && p.end > p.start)
+			D->programmes.push_back(p);
+	}
 	return 0;
 }
 
@@ -373,15 +433,8 @@ int CLuaInstVideo::Screenshot(lua_State *L)
 	tableLookup(L, "name", filename);
 	tableLookup(L, "osd", enableOSD);
 	tableLookup(L, "video", enableVideo);
-	CScreenShot * screenshot = new CScreenShot("/tmp/" + filename + ".png", (CScreenShot::screenshot_format_t)0 /*PNG*/);
-	if(screenshot){
-		screenshot->EnableOSD(enableOSD);
-		screenshot->EnableVideo(enableVideo);
-		if (!screenshot->StartSync()){
-			printf("CLuaInstVideo::%s: Error\n", __func__);
-		}
-		delete screenshot;
-	}
+	if (!ScriptVideo::screenshot(filename, enableOSD, enableVideo))
+		printf("CLuaInstVideo::%s: Error\n", __func__);
 	return 0;
 }
 #endif

@@ -323,6 +323,12 @@ bool CCNumericInputDialog::stepDigit(bool up)
 		case CC_DIGIT_STEP_NONE:
 			return false;
 		case CC_DIGIT_STEP_DONE:
+			/* The number keeps its width, so a step below zero adds the minus
+			   in front, and the buffer cuts what is past its last character:
+			   "0015" in four characters would come out as "-008". Such a step
+			   is refused like one past the range; text and cursor stay. */
+			if (getBuffer().getMaxChars() && text.size() > getBuffer().getMaxChars())
+				break;
 			getBuffer().setText(text);
 			getBuffer().setCursor(cursor);
 			break;
@@ -369,7 +375,7 @@ std::string CCNumericInputDialog::prepareInitialText(const std::string &raw)
 		getField()->enableCapCentering(!cnd_text_mode);
 		/* Left of the end the cursor stands on a digit, the one up and
 		 * down count: the field marks that digit, not a gap beside it. */
-		getField()->enableCellCaret(!cnd_text_mode);
+		getField()->enableCellCaret(!cnd_text_mode, true);
 	}
 
 	if (cnd_text_mode)
@@ -419,7 +425,21 @@ int CCNumericInputDialog::onDialogMsg(neutrino_msg_t msg, neutrino_msg_data_t /*
 	}
 
 	if (!cnd_marked)
-		return HOOK_PASS;
+	{
+		/* On a digit the field shows a cell, and a cell is replaced,
+		 * not pushed aside: a full value such as a frequency would
+		 * otherwise refuse every digit typed into it. At the end and
+		 * on the minus the base inserts as before. */
+		std::string text = getBuffer().getText();
+		size_t cursor = getBuffer().getCursor();
+		if (!ccOverwriteDigit(text, cursor, glyph))
+			return HOOK_PASS;
+
+		clearInlineError();
+		getBuffer().setText(text);
+		getBuffer().setCursor(cursor);
+		return HOOK_REFRESH;
+	}
 
 	if (glyph.size() == 1 && std::isdigit((unsigned char) glyph[0]))
 	{
