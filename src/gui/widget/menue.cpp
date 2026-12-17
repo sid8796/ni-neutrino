@@ -665,7 +665,7 @@ void CMenuWidget::Init(const std::string &NameString, const std::string &Icon, c
 	hint_height	= 0;
 	fbutton_count	= 0;
 	fbutton_labels	= NULL;
-	lua_footer_enabled = false;
+	script_footer_enabled = false;
 	footer_width	= 0;
 	footer_height	= 0;
 	saveScreen_width = 0;
@@ -933,6 +933,12 @@ int CMenuWidget::exec(CMenuTarget* parent, const std::string &)
 			bAllowRepeatLR = items[selected]->isMenueOptionChooser();
 		bAllowRepeatLR |= bAllowRepeatLR_override;
 
+		// a message held for the bouquet editors below closes the menu
+		if (CNeutrinoApp::getInstance()->systemMsgWaiting())
+		{
+			retval = menu_return::RETURN_EXIT_ALL;
+			break;
+		}
 		g_RCInput->getMsgAbsoluteTimeout(&msg, &data, &timeoutEnd, bAllowRepeatLR);
 
 		/* The RC layer reports RC_standby on both press (data=0) and release (data=1);
@@ -950,6 +956,8 @@ int CMenuWidget::exec(CMenuTarget* parent, const std::string &)
 			std::map<neutrino_msg_t, keyAction>::iterator it = keyActionMap.find(msg);
 			if (it != keyActionMap.end()) {
 				fader.StopFade();
+				// an exit that still faded out is called off
+				no_action = false;
 				int rv;
 				{
 					WaitingMenu busy(NULL);
@@ -1112,6 +1120,7 @@ int CMenuWidget::exec(CMenuTarget* parent, const std::string &)
 					}
 					if (msg == CRCInput::RC_left && g_settings.menu_left_exit &&
 						!item->isMenueOptionChooser()) {
+						no_action = true;
 						msg = CRCInput::RC_timeout;
 						break;
 					}
@@ -1119,6 +1128,8 @@ int CMenuWidget::exec(CMenuTarget* parent, const std::string &)
 						break;
 					item->msg = msg;
 					fader.StopFade();
+					// an exit that still faded out is called off
+					no_action = false;
 					int rv;
 					{
 						WaitingMenu busy(NULL);
@@ -1192,7 +1203,8 @@ int CMenuWidget::exec(CMenuTarget* parent, const std::string &)
 				}
 		}
 		if(msg == CRCInput::RC_timeout) {
-			if(fade && fader.StartFadeOut()) {
+			// fading out reads on; a menu closing everything does not
+			if(fade && retval != menu_return::RETURN_EXIT_ALL && fader.StartFadeOut()) {
 				timeoutEnd = CRCInput::calcTimeoutEnd(1);
 				msg = 0;
 				continue;
@@ -1492,8 +1504,8 @@ void CMenuWidget::paint()
 	 * We must prepare footer, to get current footer dimensions,
 	 * otherwise footer will paint on wrong position
 	*/
-	if (lua_footer_enabled)
-		setLuaFooter(lua_footer_buttons);
+	if (script_footer_enabled)
+		setFooterButtons(script_footer_buttons);
 	else
 		setFooter(fbutton_labels, fbutton_count);
 
@@ -1880,19 +1892,20 @@ void CMenuWidget::setFooter(const struct button_label *_fbutton_labels, const in
 		paint();
 }
 
-void CMenuWidget::setLuaFooter(const std::vector<button_label_cc> &buttons, bool repaint)
+void CMenuWidget::setFooterButtons(const std::vector<button_label_cc> &buttons, bool repaint)
 {
-	// setFooter() keeps a pointer to locale labels. For Lua strings, own a copy.
+	// setFooter() keeps a pointer to locale labels. For the strings a script
+	// hands over, own a copy.
 	// The paint path passes our own vector back in, so avoid self-assignment.
-	if (&buttons != &lua_footer_buttons)
-		lua_footer_buttons = buttons;
-	lua_footer_enabled = !lua_footer_buttons.empty();
-	if (lua_footer_enabled) {
-		fbutton_count = static_cast<int>(lua_footer_buttons.size());
+	if (&buttons != &script_footer_buttons)
+		script_footer_buttons = buttons;
+	script_footer_enabled = !script_footer_buttons.empty();
+	if (script_footer_enabled) {
+		fbutton_count = static_cast<int>(script_footer_buttons.size());
 		if (!footer)
 			footer = new CComponentsFooter(x, y + height, width + scrollbar_width, 0, 0, NULL, CC_SHADOW_ON);
 		footer->setWidth(width + scrollbar_width);
-		footer->setButtonLabels(lua_footer_buttons, 0, 0);
+		footer->setButtonLabels(script_footer_buttons, 0, 0);
 		footer_height = footer->getHeight();
 		footer_width = footer->getWidth() - scrollbar_width;
 	} else {
@@ -2775,20 +2788,32 @@ int CMenuSeparator::paint(bool selected)
 
 bool CPINProtection::check()
 {
-	hint = NONEXISTANT_LOCALE;
+	// the sentence set for this window first, the retry text in a round after it
+	neutrino_locale_t shown = hint;
 	std::string cPIN;
 	do
 	{
 		cPIN = "";
-		CPINInput* PINInput = new CPINInput(title, &cPIN, 4, hint);
+		CPINInput* PINInput = new CPINInput(title, &cPIN, 4, shown);
 		PINInput->setExpectedPin(validPIN);
 		PINInput->exec( getParent(), "");
 		delete PINInput; PINInput = NULL;
-		hint = LOCALE_PINPROTECTION_WRONGCODE;
+		shown = LOCALE_PINPROTECTION_WRONGCODE;
 	} while ((cPIN != *validPIN) && !cPIN.empty());
 	return (cPIN == *validPIN);
 }
 
+
+int askParentalPin(const neutrino_locale_t hint)
+{
+	std::string pin;
+	CPINInput input(LOCALE_PARENTALLOCK_HEAD, &pin, 4, hint);
+	input.setExpectedPin(&g_settings.parentallock_pincode);
+	const int res = input.exec(NULL, "");
+	if (res == menu_return::RETURN_EXIT_ALL)
+		return res;
+	return (pin == g_settings.parentallock_pincode) ? menu_return::RETURN_NONE : menu_return::RETURN_REPAINT;
+}
 
 bool CZapProtection::check()
 {

@@ -109,6 +109,7 @@ enum class ErrorCode
 	LimitTooLarge,
 	EmptyMessage,
 	MessageTooLong,
+	MessageHasZeroByte,
 	VolumeOutOfRange,
 	EmptyPath,
 	RelativePath,
@@ -251,6 +252,14 @@ enum class ErrorCode
 	RecordingHoldsTuner,
 	// Asked again with stop_playback set, the file playing is ended first.
 	PlaybackRunning,
+	/* A message sent through this layer is still on the screen. The box shows
+	   one at a time, so the next one is refused rather than stacked over it;
+	   over once the message is gone. */
+	MessageOnScreen,
+	/* A plugin the box started has not returned yet. The box starts no second
+	   one meanwhile and drops the request without a word, so the request is
+	   refused here instead of being taken. */
+	PluginRunning,
 	// The directory holding it may only be read, so nothing of it was removed.
 	MediumReadOnly,
 
@@ -307,6 +316,11 @@ enum class ErrorCode
 	   What it cannot promise is that nothing happened. A change made and not
 	   written out is one the box carries until it restarts. */
 	BouquetNotChanged,
+	/* A change of the bouquets, or a reading of the channel lists, asked for over the network
+	   while the box edits its bouquets on a screen of its own or runs a reload it put off.
+	   Nothing was changed; the edit at the box ends when its user leaves it, a reload by
+	   itself. */
+	BouquetsEditedAtBox,
 	/* A plugin the box has and whose own file did not take the change. The flag
 	   that keeps a plugin out of the box's menus lives in that file and nowhere
 	   else, so a write that did not land is a plugin still shown. */
@@ -394,6 +408,8 @@ enum class ErrorCode
 	SettingsSectionNotAllowed,
 	// A settings section no AI client may ever write.
 	SettingsSectionDenied,
+	// Asked for by another machine where only the box itself may ask.
+	NotFromThisBox,
 
 	// A command this layer ran, and what became of it.
 	CommandNotStarted,
@@ -479,6 +495,7 @@ inline const char *codeString(ErrorCode c)
 		case ErrorCode::LimitTooLarge: return "limit-too-large";
 		case ErrorCode::EmptyMessage: return "empty-message";
 		case ErrorCode::MessageTooLong: return "message-too-long";
+		case ErrorCode::MessageHasZeroByte: return "message-has-zero-byte";
 		case ErrorCode::VolumeOutOfRange: return "volume-out-of-range";
 		case ErrorCode::EmptyPath: return "empty-path";
 		case ErrorCode::RelativePath: return "relative-path";
@@ -534,6 +551,8 @@ inline const char *codeString(ErrorCode c)
 		case ErrorCode::BoxInStandby: return "box-in-standby";
 		case ErrorCode::RecordingHoldsTuner: return "recording-holds-tuner";
 		case ErrorCode::PlaybackRunning: return "playback-running";
+		case ErrorCode::MessageOnScreen: return "message-on-screen";
+		case ErrorCode::PluginRunning: return "plugin-running";
 		case ErrorCode::MediumReadOnly: return "medium-read-only";
 		case ErrorCode::BadScript: return "bad-script";
 		case ErrorCode::BadTable: return "bad-table";
@@ -557,6 +576,7 @@ inline const char *codeString(ErrorCode c)
 		case ErrorCode::ChangeRefused: return "change-refused";
 		case ErrorCode::SettingNotWritten: return "setting-not-written";
 		case ErrorCode::BouquetNotChanged: return "bouquet-not-changed";
+		case ErrorCode::BouquetsEditedAtBox: return "bouquets-edited-at-box";
 		case ErrorCode::PluginNotChanged: return "plugin-not-changed";
 		case ErrorCode::KeyNotSent: return "key-not-sent";
 		case ErrorCode::ScreenNotCaptured: return "screen-not-captured";
@@ -595,6 +615,7 @@ inline const char *codeString(ErrorCode c)
 		case ErrorCode::PluginNotAllowed: return "plugin-not-allowed";
 		case ErrorCode::SettingsSectionNotAllowed: return "settings-section-not-allowed";
 		case ErrorCode::SettingsSectionDenied: return "settings-section-denied";
+		case ErrorCode::NotFromThisBox: return "not-from-this-box";
 		case ErrorCode::CommandNotStarted: return "command-not-started";
 		case ErrorCode::CommandOutputUnreadable: return "command-output-unreadable";
 		case ErrorCode::Timeout: return "timeout";

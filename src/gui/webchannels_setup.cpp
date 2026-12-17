@@ -69,11 +69,19 @@ static void reloadWebChannels(const char *reason)
 	CNeutrinoApp::getInstance()->xmltv_xml_auto_readepg();
 }
 
+/* Asked for by a settings write, which may reach the loop inside an open
+   bouquet editor: the reading of the lists waits for the top of the main loop,
+   where no bouquet edit is open, and runs there under a hold of its own. */
 coreapi::Status coreapi::applicationReloadWebChannels()
 {
 	if (!g_bouquetManager || !g_Zapit)
 		return Status::Internal;
-	reloadWebChannels("settings_reload");
+	CNeutrinoApp::getInstance()->queueChannelReload([]() -> bool {
+		if (!g_bouquetManager || !g_Zapit)
+			return false;
+		reloadWebChannels("settings_reload");
+		return true;
+	});
 	return Status::Ok;
 }
 
@@ -298,6 +306,9 @@ int CWebChannelsSetup::Show()
 	}
 	if (oc)
 		oc->setHint("", hint_text);
+	// the livestreams of the mediathek, loaded beside the list while switched on
+	if (!webradio)
+		addSetting(m, "webtv_xml_mediathek", true, NULL, CRCInput::convertDigitToKey(shortcut++));
 	m->addItem(GenericMenuSeparator);
 
 	item_offset = m->getItemsCount();

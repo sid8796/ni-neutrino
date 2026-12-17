@@ -81,7 +81,7 @@ extern CPictureViewer * g_PicViewer;
 #endif
 
 #include <zapit/zapit.h>
-#include <hardware/video.h>
+#include <video_hal.h>
 extern cVideo * videoDecoder;
 
 #define AUDIOPLAYERGUI_SMSKEY_TIMEOUT 1000
@@ -2889,6 +2889,14 @@ void CAudioPlayerGui::savePlaylist()
 			filenameInput.exec(NULL, "");
 			// refresh view
 			this->paint();
+			if (!filenameInput.wasSaved())
+				return;
+			filename = typedFileName(filename, ".m3u");
+			if (filename.empty())
+			{
+				std::cout << "CAudioPlayerGui: no file name left to save the playlist under" << std::endl;
+				return;
+			}
 			std::string name = absPlaylistDir;
 			name += '/';
 			name += filename;

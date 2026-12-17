@@ -172,10 +172,31 @@ class CBouquetManager : public OpenThreads::Thread
 		/* zapit-thread-local copy for one reload pass */
 		std::string webchannels_active_reason;
 		int webchannels_failed_downloads;
+		// How many rebuilds of the list are under way, on any thread.
+		std::atomic<int> rebuilds;
 	public:
-		CBouquetManager() { remainChannels = NULL; logo_running = false; empty = false; webchannels_reload_reason = "boot"; webchannels_active_reason = "boot"; webchannels_failed_downloads = 0; };
+		CBouquetManager() : rebuilds(0) { remainChannels = NULL; logo_running = false; webchannels_reload_reason = "boot"; webchannels_active_reason = "boot"; webchannels_failed_downloads = 0; };
 		~CBouquetManager();
-		bool empty;
+		/* Whether the list is being rebuilt, for a thread other than the one rebuilding
+		   it: from before a reload of the services frees the channels the bouquets
+		   borrow until the bouquets are read in again, through every reading of the
+		   bouquet files, and while a scan writes its bouquets into the list. A walk that
+		   sees it set has a list in front of it that is half built. */
+		bool rebuilding() const { return rebuilds.load() > 0; }
+		/* Marks a rebuild from its making until end() or its end. Counted, so that a
+		   rebuild inside another, the reading of the bouquet files inside a reload of
+		   the services, does not end the outer one. */
+		class Rebuild
+		{
+			public:
+				explicit Rebuild(CBouquetManager *m) : owner(m) { if (owner != NULL) ++owner->rebuilds; }
+				~Rebuild() { end(); }
+				void end() { if (owner != NULL) --owner->rebuilds; owner = NULL; }
+			private:
+				CBouquetManager *owner;
+				Rebuild(const Rebuild &);
+				Rebuild &operator=(const Rebuild &);
+		};
 		class ChannelIterator
 		{
 			private:
@@ -224,6 +245,11 @@ class CBouquetManager : public OpenThreads::Thread
 		   caller holds the channel lock, so this does not take it. */
 		void forgetChannelsLocked();
 		void deletePosition(t_satellite_position satellitePosition);
+		/* Each channel's count of the locked bouquets holding it, counted again from the bouquets
+		   as they stand. For the manager the box runs on, after a way that drops bouquets
+		   without giving their counts back, and only while every channel its bouquets hold is
+		   alive. Takes the channel lock. */
+		void recountLocks();
 
 		void sortBouquets(void);
 		void setBouquetLock(const unsigned int id, bool state);

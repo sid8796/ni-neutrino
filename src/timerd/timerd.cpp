@@ -80,7 +80,11 @@ bool timerd_parse_command(CBasicMessage::Header &rmsg, int connfd)
 		case CTimerdMsg::CMD_GETTIMER:						// query timer data
 			CTimerdMsg::commandGetTimer msgGetTimer;
 			CTimerd::responseGetTimer resp;
-			CBasicServer::receive_data(connfd,&msgGetTimer, sizeof(msgGetTimer));
+			memset(&resp, 0, sizeof(resp));
+			/* A read cut short leaves part of the id unset, and an id made
+			   partly of what the stack held can name another timer. */
+			if (!CBasicServer::receive_data(connfd,&msgGetTimer, sizeof(msgGetTimer)))
+				break;
 			CTimerManager::getInstance()->lockEvents();
 			if(CTimerManager::getInstance()->listEvents(events))
 			{
@@ -213,7 +217,8 @@ bool timerd_parse_command(CBasicMessage::Header &rmsg, int connfd)
 
 		case CTimerdMsg::CMD_RESCHEDULETIMER:			// reschedule event forward or backward
 			{
-				CBasicServer::receive_data(connfd,&msgModifyTimer, sizeof(msgModifyTimer));
+				if (!CBasicServer::receive_data(connfd,&msgModifyTimer, sizeof(msgModifyTimer)))
+					break;
 				int ret=CTimerManager::getInstance()->rescheduleEvent(msgModifyTimer.eventID,msgModifyTimer.announceTime,msgModifyTimer.alarmTime, msgModifyTimer.stopTime);
 				if (ret != 0)
 					CTimerManager::getInstance()->announceListChanged();
@@ -225,33 +230,18 @@ bool timerd_parse_command(CBasicMessage::Header &rmsg, int connfd)
 
 		case CTimerdMsg::CMD_MODIFYTIMER:				// set new times
 			{
-				CBasicServer::receive_data(connfd,&msgModifyTimer, sizeof(msgModifyTimer));
+				if (!CBasicServer::receive_data(connfd,&msgModifyTimer, sizeof(msgModifyTimer)))
+					break;
 				CTimerd::responseGetTimer data;
 				CTimerd::CTimerEventTypes *type = CTimerManager::getInstance()->getEventType(msgModifyTimer.eventID);
 
-				if (type)
+				if (type && *type == CTimerd::TIMER_RECORD)
 				{
-					switch (*type)
-					{
-						case CTimerd::TIMER_SHUTDOWN:
-						//case CTimerd::TIMER_NEXTPROGRAM:
-						case CTimerd::TIMER_ZAPTO:
-						case CTimerd::TIMER_STANDBY:
-						case CTimerd::TIMER_REMIND:
-						case CTimerd::TIMER_SLEEPTIMER:
-						case CTimerd::TIMER_EXEC_PLUGIN:
-						case CTimerd::TIMER_IMMEDIATE_RECORD:
-							break;
-						case CTimerd::TIMER_RECORD:
-						{
-							CTimerdMsg::commandRecordDir rdir;
-							CBasicServer::receive_data(connfd,&rdir, sizeof(CTimerdMsg::commandRecordDir));
-							strcpy(data.recordingDir,rdir.recDir);
-							break;
-						}
-						default:
-							break;
-					}
+					CTimerdMsg::commandRecordDir rdir;
+					if (!CBasicServer::receive_data(connfd,&rdir, sizeof(CTimerdMsg::commandRecordDir)))
+						break;
+					rdir.recDir[sizeof(rdir.recDir) - 1] = 0;
+					strcpy(data.recordingDir,rdir.recDir);
 				}
 				int ret=CTimerManager::getInstance()->modifyEvent(msgModifyTimer.eventID,msgModifyTimer.announceTime,msgModifyTimer.alarmTime,
 										msgModifyTimer.stopTime,msgModifyTimer.repeatCount,msgModifyTimer.eventRepeat,
@@ -317,9 +307,10 @@ bool timerd_parse_command(CBasicMessage::Header &rmsg, int connfd)
 					CTimerd::TransferRecordingInfo recInfo;
 					if (!CBasicServer::receive_data(connfd, &recInfo, sizeof(CTimerd::TransferRecordingInfo)))
 						break;
-					// read as a string below: a title that fills the field
-					// ends inside it all the same
+					// read as strings below: a title or a directory that
+					// fills its field ends inside it all the same
 					recInfo.epgTitle[sizeof(recInfo.epgTitle) - 1] = 0;
+					recInfo.recordingDir[sizeof(recInfo.recordingDir) - 1] = 0;
 					if(recInfo.recordingSafety)
 					{
 						int pre = 0,post = 0;
@@ -448,7 +439,8 @@ bool timerd_parse_command(CBasicMessage::Header &rmsg, int connfd)
 		case CTimerdMsg::CMD_REMOVETIMER:						// remove timer
 			dprintf("TIMERD: command remove\n");
 			CTimerdMsg::commandRemoveTimer msgRemoveTimer;
-			CBasicServer::receive_data(connfd,&msgRemoveTimer, sizeof(msgRemoveTimer));
+			if (!CBasicServer::receive_data(connfd,&msgRemoveTimer, sizeof(msgRemoveTimer)))
+				break;
 			dprintf("TIMERD: command remove %d\n",msgRemoveTimer.eventID);
 			if (CTimerManager::getInstance()->removeEvent(msgRemoveTimer.eventID))
 				CTimerManager::getInstance()->announceListChanged();
@@ -457,7 +449,8 @@ bool timerd_parse_command(CBasicMessage::Header &rmsg, int connfd)
 		case CTimerdMsg::CMD_STOPTIMER:						// stop timer
 			dprintf("TIMERD: command stop\n");
 			CTimerdMsg::commandRemoveTimer msgStopTimer;
-			CBasicServer::receive_data(connfd,&msgStopTimer, sizeof(msgStopTimer));
+			if (!CBasicServer::receive_data(connfd,&msgStopTimer, sizeof(msgStopTimer)))
+				break;
 			dprintf("TIMERD: command stop %d\n",msgStopTimer.eventID);
 			if (CTimerManager::getInstance()->stopEvent(msgStopTimer.eventID))
 				CTimerManager::getInstance()->announceListChanged();
@@ -482,7 +475,8 @@ bool timerd_parse_command(CBasicMessage::Header &rmsg, int connfd)
 		case CTimerdMsg::CMD_SETAPID:				  // set apid
 			{
 				CTimerdMsg::commandSetAPid data;
-				CBasicServer::receive_data(connfd,&data, sizeof(data));
+				if (!CBasicServer::receive_data(connfd,&data, sizeof(data)))
+					break;
 				if (CTimerManager::getInstance()->modifyEvent(data.eventID , data.apids) != 0)
 					CTimerManager::getInstance()->announceListChanged();
 			}
@@ -490,7 +484,10 @@ bool timerd_parse_command(CBasicMessage::Header &rmsg, int connfd)
 		case CTimerdMsg::CMD_SETRECSAFETY:				  // set recording correction
 			{
 				CTimerdMsg::commandRecordingSafety data;
-				CBasicServer::receive_data(connfd,&data, sizeof(data));
+				/* a request cut short leaves the rest of data unset, and taken
+				   as it is that would replace both margins */
+				if (!CBasicServer::receive_data(connfd,&data, sizeof(data)))
+					break;
 				CTimerManager::getInstance()->setRecordingSafety(data.pre , data.post);
 			}
 			break;

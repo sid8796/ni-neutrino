@@ -280,7 +280,16 @@ int CKeybindSetup::exec(CMenuTarget *parent, const std::string &actionKey)
 		std::string fname = "keys_" + getBackupSuffix() + ".conf";
 		CKeyboardInput *sms = new CKeyboardInput(LOCALE_EXTRA_SAVEKEYS, &fname, 45);
 		sms->exec(NULL, "");
+		const bool saved = sms->wasSaved();
 		delete sms;
+		if (!saved)
+			return menu_return::RETURN_REPAINT;
+
+		fname = typedFileName(fname);
+		if (fname.empty()) {
+			printf("[neutrino keybind_setup] no file name left to save the keys under\n");
+			return menu_return::RETURN_REPAINT;
+		}
 
 		std::string sname = dir + "/" + fname;
 		printf("[neutrino keybind_setup] save keys: %s\n", sname.c_str());

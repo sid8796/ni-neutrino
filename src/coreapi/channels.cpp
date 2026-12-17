@@ -21,11 +21,13 @@
 #include "channels.h"
 #include "coreapi/archive.h"
 #include "coreapi/playback.h"
+#include "coreapi/plugins.h"
 #include "coreapi/base/errors.h"
 #include "coreapi/base/deps.h"
 #include "coreapi/base/eventbus.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <cstring>
 #include <string>
@@ -33,6 +35,9 @@
 
 #include <limits.h>
 #include <stdlib.h>
+
+#include <OpenThreads/ReentrantMutex>
+#include <OpenThreads/ScopedLock>
 
 #include <neutrinoMessages.h>
 #include <timerdclient/timerdtypes.h>
@@ -344,17 +349,50 @@ Result<CaidList> currentCaids()
 	return ok(std::move(out));
 }
 
+namespace
+{
+
+/* Held around every bouquet change this layer makes, from the check that resolves the
+   name and asks the bouquets through the write and its reading back. Two changes at
+   once could each pass a check the other then makes untrue, and a change found by
+   position could land on another bouquet once a second change had moved them. A
+   reading of the channel lists holds it as well: it changes the bouquets under such a
+   check as much as a write does. The box's own rebuilds of its lists, a reload of the
+   services or of the bouquet files from its loop or a screen and a scan, never take it:
+   they mark the list as being rebuilt, and the name lookup every change starts with
+   refuses while the mark is set. A rebuild that starts between a check and its write is
+   not covered. Never held by the box's own threads. Reentrant, so that a caller holding
+   it may have a change made on the same thread. */
+OpenThreads::ReentrantMutex &bouquetsLock()
+{
+	static OpenThreads::ReentrantMutex lock;
+	return lock;
+}
+
+/* The outermost BouquetWrite of the calling thread, which the marks of the writes
+   nested in it go to. */
+thread_local BouquetWrite *outermost_write = NULL;
+
+} // namespace
+
 Result<void> reloadChannels(bool hard)
 {
 	/* The services are written out for the soft reading and not for the hard
 	   one, which is the whole of what the two are: writing them out first is
 	   what makes what the box holds win over what is on the disc. */
+	BouquetWrite write;
+	if (!write.admitted())
+		return editedAtBox();
+	OpenThreads::ScopedLock<OpenThreads::ReentrantMutex> changing(bouquetsLock());
+	BouquetWrite::markSent();
 	Status s = channelSource().reloadChannels(!hard, hard ? kHardReload : kSoftReload);
 	/* The channel stack was not there to be asked, which is the one way this
 	   fails and is the same thing as a channel list that cannot be read. */
 	if (s != Status::Ok)
 		return fail(s, ErrorCode::ChannelListUnavailable,
 			    "the box did not read its channel lists again");
+	// The daemon answers the reading once it is through with it.
+	BouquetWrite::markSettled();
 	return ok();
 }
 
@@ -363,6 +401,19 @@ Result<void> reloadChannels(bool hard)
 
 /* Here and not in the main loop, which cannot tell a web zap from a zap timer's.
    An unreadable mode refuses, or it could wake a box nobody said may be woken. */
+/* A find right after a digit is passed over and the search goes on behind it, so
+   "Radio 50+ Film 16+" is 16 and "Radio 50+" none. */
+int nameAge(const std::string &name)
+{
+	static const char *const marks[] = { "18+", "16+", "12+", "6+", "0+" };
+	static const int ages[] = { 18, 16, 12, 6, 0 };
+	for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); ++i)
+		for (size_t at = name.find(marks[i]); at != std::string::npos; at = name.find(marks[i], at + 1))
+			if (at == 0 || !std::isdigit((unsigned char) name[at - 1]))
+				return ages[i];
+	return -1;
+}
+
 Result<void> standbyAllows(bool wake)
 {
 	int m = 0;
@@ -378,6 +429,7 @@ Result<void> standbyAllows(bool wake)
 			    "the box is in standby");
 	return ok();
 }
+
 
 /* THE TELEVISION LEFT AS IT IS, FOR A COMMAND THAT WAKES THE BOX.
 
@@ -418,6 +470,10 @@ Result<void> zap(ChannelId id, bool wake, bool stop_playback, bool cec)
 		return fail(s, ErrorCode::ChannelListUnavailable,
 			    "the channel list could not be read");
 
+	Result<void> screen = plugins::screenFree();
+	if (!screen.ok())
+		return screen;
+
 	// Before standby: waking the box would not free the tuner.
 	bool possible = false;
 	s = channelSource().canZap(id, possible);
@@ -451,6 +507,16 @@ Result<void> zap(ChannelId id, bool wake, bool stop_playback, bool cec)
 
 Result<void> setMode(Mode m, bool wake, bool cec)
 {
+	Result<void> screen = plugins::screenFree();
+	if (!screen.ok())
+		return screen;
+
+	/* The movie player's loop takes the message and would switch the mode under the
+	   player, which stays on the screen over the new mode's channel. */
+	Result<void> idle = archive::playerIdle();
+	if (!idle.ok())
+		return idle;
+
 	Result<void> allowed = standbyAllows(wake);
 	if (!allowed.ok())
 		return allowed;
@@ -490,12 +556,12 @@ Result<uint32_t> position(const std::string &name)
 /* What every write below ends with, and what makes looking for the change
    afterwards worth anything.
 
-   A change is in memory until the list is written out, and the box goes on
-   drawing the list it loaded until that is read back, so leaving either out
-   loses the change. What the two do not say is that the change happened: the
-   box answers none of the writes above, so the call that sent one comes back
-   before the box has looked at it, and these two would then be writing out a
-   list nothing had been done to yet. The third is the one that waits. */
+   A change is in memory until the list is written out. The box takes the
+   commands in the order they were sent, so the save finds the change made, and
+   after answering it numbers the lists again and tells the screen; the second
+   call is there for a source whose save does not, and sends nothing on the box.
+   Neither answer covers the numbering, which is why the third call is the one
+   that waits before anything is read back. */
 Result<void> writeOut()
 {
 	Status s = channelSource().saveBouquets();
@@ -514,6 +580,8 @@ Result<void> writeOut()
 // three outcomes are one code, which is stated where the code is declared.
 Result<void> changed(Status s)
 {
+	// Whatever the answer, the daemon may hold commands of this change.
+	BouquetWrite::markSent();
 	if (s != Status::Ok)
 		return fail(s, ErrorCode::BouquetNotChanged,
 			    "the box did not change the bouquet");
@@ -644,6 +712,10 @@ Result<void> probeChannels(const std::string &name, const ChannelIdList &ids, Mo
 
 Result<void> addBouquet(const std::string &name)
 {
+	BouquetWrite write;
+	if (!write.admitted())
+		return editedAtBox();
+	OpenThreads::ScopedLock<OpenThreads::ReentrantMutex> changing(bouquetsLock());
 	uint32_t taken = 0;
 	Status s = channelSource().bouquetByName(name, taken);
 	if (s == Status::Ok)
@@ -661,6 +733,10 @@ Result<void> addBouquet(const std::string &name)
 
 Result<void> renameBouquet(const std::string &from, const std::string &to)
 {
+	BouquetWrite write;
+	if (!write.admitted())
+		return editedAtBox();
+	OpenThreads::ScopedLock<OpenThreads::ReentrantMutex> changing(bouquetsLock());
 	Result<uint32_t> at = position(from);
 	if (!at.ok())
 		return fail(at.error());
@@ -693,6 +769,10 @@ Result<void> renameBouquet(const std::string &from, const std::string &to)
 
 Result<void> moveBouquet(const std::string &name, Direction d)
 {
+	BouquetWrite write;
+	if (!write.admitted())
+		return editedAtBox();
+	OpenThreads::ScopedLock<OpenThreads::ReentrantMutex> changing(bouquetsLock());
 	Result<uint32_t> at = position(name);
 	if (!at.ok())
 		return fail(at.error());
@@ -720,6 +800,10 @@ Result<void> moveBouquet(const std::string &name, Direction d)
 
 Result<void> deleteBouquet(const std::string &name)
 {
+	BouquetWrite write;
+	if (!write.admitted())
+		return editedAtBox();
+	OpenThreads::ScopedLock<OpenThreads::ReentrantMutex> changing(bouquetsLock());
 	Result<uint32_t> at = position(name);
 	if (!at.ok())
 		return fail(at.error());
@@ -732,6 +816,10 @@ Result<void> deleteBouquet(const std::string &name)
 
 Result<void> setBouquetHidden(const std::string &name, bool hidden)
 {
+	BouquetWrite write;
+	if (!write.admitted())
+		return editedAtBox();
+	OpenThreads::ScopedLock<OpenThreads::ReentrantMutex> changing(bouquetsLock());
 	Result<uint32_t> at = position(name);
 	if (!at.ok())
 		return fail(at.error());
@@ -744,6 +832,10 @@ Result<void> setBouquetHidden(const std::string &name, bool hidden)
 
 Result<void> setBouquetLock(const std::string &name, bool locked)
 {
+	BouquetWrite write;
+	if (!write.admitted())
+		return editedAtBox();
+	OpenThreads::ScopedLock<OpenThreads::ReentrantMutex> changing(bouquetsLock());
 	Result<uint32_t> at = position(name);
 	if (!at.ok())
 		return fail(at.error());
@@ -756,6 +848,10 @@ Result<void> setBouquetLock(const std::string &name, bool locked)
 
 Result<void> setBouquetChannels(const std::string &name, const ChannelIdList &ids, Mode kind)
 {
+	BouquetWrite write;
+	if (!write.admitted())
+		return editedAtBox();
+	OpenThreads::ScopedLock<OpenThreads::ReentrantMutex> changing(bouquetsLock());
 	Result<uint32_t> at = position(name);
 	if (!at.ok())
 		return fail(at.error());
@@ -782,6 +878,48 @@ Result<void> setBouquetChannels(const std::string &name, const ChannelIdList &id
 	return probeChannels(name, ids, kind);
 }
 
+BouquetWrite::BouquetWrite()
+	: outermost_(outermost_write == NULL),
+	  unsettled_(false)
+{
+	if (outermost_)
+		outermost_write = this;
+}
+
+BouquetWrite::~BouquetWrite()
+{
+	if (!outermost_)
+		return;
+	outermost_write = NULL;
+	/* The gate is given back after this body, by the member's destructor, so
+	   the box stays out until the daemon has confirmed. */
+	if (gate_.admitted() && unsettled_)
+		(void) channelSource().settleCommands();
+}
+
+bool BouquetWrite::admitted() const
+{
+	return gate_.admitted();
+}
+
+void BouquetWrite::markSent()
+{
+	if (outermost_write != NULL)
+		outermost_write->unsettled_ = true;
+}
+
+void BouquetWrite::markSettled()
+{
+	if (outermost_write != NULL)
+		outermost_write->unsettled_ = false;
+}
+
+Result<void> editedAtBox()
+{
+	return fail(Status::Busy, ErrorCode::BouquetsEditedAtBox,
+		    "the box is editing or reloading its bouquets right now; nothing was changed");
+}
+
 Result<void> announceBouquetsChanged()
 {
 	/* The wait first. None of the writes the box is given is answered by the
@@ -793,15 +931,34 @@ Result<void> announceBouquetsChanged()
 	if (s != Status::Ok)
 		return fail(s, ErrorCode::BouquetNotChanged,
 			    "the change did not reach the box");
+	BouquetWrite::markSettled();
 
+	publishBouquetsChanged();
+	return ok();
+}
+
+void publishBouquetsChanged()
+{
 	/* It names no bouquet. What a change does is not confined to the bouquet it
 	   was made about, because a move renumbers its neighbour and a delete moves
 	   everything below it. */
 	Event e;
 	e.type = EventType::BouquetsChanged;
 	EventBus::instance().publish(e);
-	return ok();
 }
+
+namespace internal
+{
+
+bool bouquetsLockTaken()
+{
+	if (bouquetsLock().trylock() != 0)
+		return true;
+	bouquetsLock().unlock();
+	return false;
+}
+
+} // namespace internal
 
 } // namespace channels
 } // namespace coreapi

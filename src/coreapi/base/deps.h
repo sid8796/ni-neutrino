@@ -2,6 +2,7 @@
  * deps.h - the seams the core API is built on, and their wiring
  *
  * Copyright (C) 2026 NI-Team
+ * Copyright (C) 2026 Tuxbox-Project (additions, fixes)
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -60,10 +61,11 @@ struct ChannelSource
 	   channel route about it. NotFound for an identifier the box has no channel
 	   for. */
 	virtual Status guideChannel(ChannelId asked, ChannelId &whole, ChannelId &key) const = 0;
-	/* How one channel's streams are laid out. Apart from findChannel because a
-	   listing copies a channel out of the map and a copy carries none of its
-	   stream state by design, so this has to be read off the channel where it
-	   sits and a listing of two thousand channels does not pay for it.
+	/* How one channel's streams are laid out. Apart from findChannel and the
+	   listings, which fill the same record for every channel, so that a
+	   listing of two thousand channels does not pay for it. Read off the
+	   channel where it sits, under the channel lock: a copy carries neither
+	   the table nor the track list (CZapitChannel::owned_t).
 
 	   NotFound for a channel the box does not have. A channel it has and knows
 	   no streams of is Ok with known unset. */
@@ -142,9 +144,12 @@ struct ChannelSource
 	   Every id has been looked up before this is called. */
 	virtual Status setBouquetChannels(uint32_t id, const ChannelIdList &ids, bool tv) = 0;
 
-	/* Writing the list out, and reading it back into what the box draws from.
-	   Two calls because they fail for two causes, and a box that wrote the file
-	   without rereading it is in a state a caller can see.
+	/* Writing the list out, and numbering again what the box draws from. Two
+	   calls because a source may need both and they fail for two causes. On the
+	   box the save does both: its daemon numbers the lists again after every
+	   save, before it tells the screen, so the second call sends nothing there.
+	   A numbering sent behind the save would run while the screen rebuilds its
+	   lists from the bouquet that numbering empties.
 
 	   Every write above is in memory until these have run. The layer above runs
 	   both after each write, so they are not the caller's to remember. */
@@ -161,6 +166,18 @@ struct ChannelSource
 
 	   Internal when there is no channel stack to wait on. */
 	virtual Status awaitCommands() = 0;
+
+	/* The same wait for a writer that holds the box out until the daemon is through
+	   with what it sent: asked again after an answer that did not come, until one
+	   comes, since a command queued behind a reload has not even started and nothing
+	   else can tell when it is done. Ok as well once nobody listens at the daemon's
+	   socket any more. On a connection of its own, so the screen's calls to the
+	   daemon do not queue behind it, and each question with a bound of its own, so
+	   that the program closing is seen within seconds; for that the calling thread
+	   sets no CBasicClient::Deadline around it, which would cut every question short
+	   once it ran out. Internal only once the program is closing
+	   (editgate::closing). */
+	virtual Status settleCommands() = 0;
 };
 
 ChannelSource &channelSource();
@@ -557,8 +574,12 @@ enum class BoxEvent
 	Shutdown,
 	Reboot,
 	Restart,
+	/* The old web pages' hint and message box, whose text the loop reads the old
+	   way (osd::oldPagesMessage), and a message from the API, shown as written
+	   (osd::message). */
 	Hint,
 	Message,
+	ApiMessage,
 	SetVolume,
 	SetMute,
 	LockRemote,
@@ -705,6 +726,42 @@ void setScreenshotSource(ScreenshotSource *s);
 // Binds the accessors above to the box's own screen and display.
 void installRealScreenshotSource();
 
+/* The media of an HbbTV application. The browser draws the page on a plane
+   of its own above the picture and hands the streams of its <video> elements
+   here: the box plays them on its own decoders below the page, without a
+   screen of its own, and the browser drives that and asks where it stands.
+   Here and not in the browser, because the GL driver of the box crashes when
+   one process draws with it and uses a decoder at once. */
+struct HbbtvMediaState
+{
+	// idle, starting, playing, paused, ended or error
+	std::string state;
+	int position_ms;
+	int duration_ms;
+};
+
+struct HbbtvMedia
+{
+	virtual ~HbbtvMedia() {}
+	// Stops live television and what played before; opening the stream goes
+	// on in the background and status() says how it went.
+	virtual Status play(const std::string &url, int start_ms) = 0;
+	virtual void pause() = 0;
+	virtual void resume() = 0;
+	virtual void seek(int position_ms) = 0;
+	// Ends the playback and gives live television back. Nothing playing is fine.
+	virtual void stop() = 0;
+	// Where the page shows the video, in the pixels of the page.
+	virtual void window(int x, int y, int width, int height, int page_width, int page_height) = 0;
+	virtual HbbtvMediaState status() = 0;
+};
+
+HbbtvMedia &hbbtvMedia();
+void setHbbtvMedia(HbbtvMedia *m);
+
+// Binds the accessors above to the box's own player.
+void installRealHbbtvMedia();
+
 /* The tuner: which the box has, what each is doing, and what it is locked to.
 
    A box with no tuner at all is a box these answer about rather than one they
@@ -764,9 +821,17 @@ struct PluginSource
 	   not a call: this answers out of the list the screens are drawing from,
 	   and rebuilding it under them from whatever thread asked is a race. */
 	virtual Status list(PluginList &out) const = 0;
+
+	/* Whether a plugin the box started has not returned yet. The box starts no
+	   second one meanwhile, so a caller can be told so rather than be told its
+	   start was taken. A source that cannot say answers false, which is all
+	   anybody could learn before it could. */
+	virtual bool busy() const { return false; }
 };
 
 PluginSource &pluginSource();
+// Whether one is installed, asked without ending the process, as for the system source.
+bool pluginSourceInstalled();
 void setPluginSource(PluginSource *s);
 
 // Binds the accessor above to whatever holds the plugins the box found.
@@ -780,6 +845,7 @@ void installRealPluginSource();
    Ok and an empty list is a box carrying no plugins. Anything else says the
    list could not be reached at all. */
 Status boxPlugins(PluginList &out);
+bool boxPluginRunning();
 
 
 /* The picture a channel is shown with, which is a file found under a name

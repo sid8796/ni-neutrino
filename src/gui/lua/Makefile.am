@@ -3,22 +3,17 @@ AM_CPPFLAGS = -fno-rtti -D__STDC_FORMAT_MACROS
 AM_CPPFLAGS += \
 	-I$(top_builddir) \
 	-I$(top_srcdir) \
+	-I$(top_srcdir)/lib \
+	-I$(top_srcdir)/lib/libconfigfile \
+	-I$(top_srcdir)/lib/libeventserver \
 	-I$(top_srcdir)/src \
 	-I$(top_srcdir)/src/include \
-	-I$(top_srcdir)/lib \
-	-I$(top_srcdir)/lib/libeventserver \
-	-I$(top_srcdir)/lib/libnet \
-	-I$(top_srcdir)/lib/libconfigfile \
-	-I$(top_srcdir)/lib/connection \
-	-I$(top_srcdir)/lib/xmltree \
-	-I$(top_srcdir)/lib/libupnpclient \
-	-I$(top_srcdir)/lib/jsoncpp \
-	@SIGC_CFLAGS@ \
+	@AVFORMAT_CFLAGS@ \
 	@CURL_CFLAGS@ \
 	@FREETYPE_CFLAGS@ \
+	@HWLIB_CFLAGS@ \
 	@LUA_CFLAGS@ \
-	@AVFORMAT_CFLAGS@ \
-	@HWLIB_CFLAGS@
+	@SIGC_CFLAGS@
 
 noinst_LIBRARIES = libneutrino_gui_lua.a
 
@@ -31,6 +26,7 @@ libneutrino_gui_lua_a_SOURCES = \
 	lua_cc_text.cpp \
 	lua_cc_window.cpp \
 	lua_configfile.cpp \
+	lua_coverflow.cpp \
 	lua_curl.cpp \
 	lua_filehelpers.cpp \
 	lua_hint.cpp \

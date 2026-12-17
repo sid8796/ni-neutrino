@@ -89,7 +89,7 @@ const FieldDesc kBoxFields[] = {
 	HTTPD_MEMBER("root_total", FieldType::UInt,
 		"how large the root filesystem is in bytes, which on the smallest box is the whole of what an image has to fit in"),
 	HTTPD_MEMBER("root_free", FieldType::UInt,
-		"how much of the root filesystem is unwritten, in bytes; under a root_total of 0 this is a reading that failed"),
+		"how much of the root filesystem is available, in bytes: the blocks the filesystem reports as available to a program without privileges, which can be fewer than it has unallocated, counted the same way as free of the mount at / in the mount list; under a root_total of 0 this is a reading that failed"),
 	HTTPD_MEMBER("api_doc", FieldType::Bool,
 		"whether this build carries the API documentation, which is the prose in the document this server writes about itself and the reader page beside it, both under one switch"),
 	HTTPD_MEMBER("mcp", FieldType::Bool,
@@ -457,6 +457,16 @@ const RouteRefusal kBoxInfoRefusals[] = {
 		"the box could not be identified"),
 };
 
+// Only going to standby is refused: a timer may run a script while the box sleeps.
+const RouteRefusal kStandbyRefusals[] = {
+	HTTPD_REFUSES(Conflict, PluginRunning,
+		"a plugin the box started has not returned yet; only going to standby is refused, waking is not"),
+};
+
+const RouteRefusal kPowerRefusals[] = {
+	HTTPD_REFUSES(Conflict, PluginRunning, "a plugin the box started has not returned yet"),
+};
+
 const Endpoint kSystemEndpoints[] = {
 	{ Method::Get, "/api/v1/system/info", AuthLevel::Read,
 	  "what the box is and what it is running", "Reads what the box is and what it is currently "
@@ -525,9 +535,14 @@ const Endpoint kSystemEndpoints[] = {
 	  "`wake: true`, which switches the box on again as part of carrying out that request.\n\n"
 	  "**CEC:** with `cec: false` the television keeps its power state for this one change, "
 	  "whichever direction `on` names; the CEC settings themselves are not changed.\n\n"
+	  "**Refusals:**\n"
+	  "- `409 plugin-running`: going to standby while a plugin the box started is still running; waking "
+	  "is not refused. Ask the user to close the plugin if it is on the screen, then try again.\n\n"
+	  "**While a plugin runs:** waking may happen only once the plugin the box started waits for a key or has "
+	  "ended.\n\n"
 	  "**Related:** `GET /api/v1/system/standby`, `POST /api/v1/zap`, `POST /api/v1/mode`.",
 	  HTTPD_PARAMS(kStandbyParams), NULL, &standby, false,
-	  Answers202, HTTPD_NO_REFUSALS },
+	  Answers202, HTTPD_REFUSALS(kStandbyRefusals) },
 	{ Method::Post, "/api/v1/system/reboot", AuthLevel::System,
 	  "asks the box to restart itself", "Asks the box to restart itself: the Linux system "
 	  "reboots, not only this program. `202` means the request has reached the box's own event "
@@ -540,9 +555,12 @@ const Endpoint kSystemEndpoints[] = {
 	  "when the box is back.\n\n"
 	  "**Side effects:** live playback and every daemon on the box stop; a recording that is "
 	  "allowed to proceed past the confirmation above is stopped as well.\n\n"
+	  "**Refusals:**\n"
+	  "- `409 plugin-running`: a plugin the box started is still running; the box does not do this "
+	  "while it runs. Ask the user to close it if it is on the screen, then try again.\n\n"
 	  "**Related:** `POST /api/v1/system/shutdown`, `POST /api/v1/system/restart`.",
 	  NULL, 0, NULL, &reboot, false,
-	  Answers202, HTTPD_NO_REFUSALS },
+	  Answers202, HTTPD_REFUSALS(kPowerRefusals) },
 	{ Method::Post, "/api/v1/system/shutdown", AuthLevel::System,
 	  "asks the box to switch off", "Asks the box to switch off. `202` means the request has "
 	  "reached the box's own event loop, not that the box is off. While a relay or a web "
@@ -555,9 +573,12 @@ const Endpoint kSystemEndpoints[] = {
 	  "or by whatever external power control it has.\n\n"
 	  "**Side effects:** live playback and every daemon on the box stop once the box actually "
 	  "powers off.\n\n"
+	  "**Refusals:**\n"
+	  "- `409 plugin-running`: a plugin the box started is still running; the box does not do this "
+	  "while it runs. Ask the user to close it if it is on the screen, then try again.\n\n"
 	  "**Related:** `POST /api/v1/system/reboot`, `POST /api/v1/system/standby`.",
 	  NULL, 0, NULL, &shutdown, false,
-	  Answers202, HTTPD_NO_REFUSALS },
+	  Answers202, HTTPD_REFUSALS(kPowerRefusals) },
 	{ Method::Post, "/api/v1/system/restart", AuthLevel::System,
 	  "asks the box to start its own program again without restarting the box", "Asks the box "
 	  "to start its own application again without rebooting the Linux system underneath it. "
@@ -570,9 +591,12 @@ const Endpoint kSystemEndpoints[] = {
 	  "process has come up. A client should retry `GET /api/v1/system/info` after a pause.\n\n"
 	  "**Side effects:** live playback stops and is set up again from scratch; a recording "
 	  "that is allowed to proceed past the confirmation above is stopped as well.\n\n"
+	  "**Refusals:**\n"
+	  "- `409 plugin-running`: a plugin the box started is still running; the box does not do this "
+	  "while it runs. Ask the user to close it if it is on the screen, then try again.\n\n"
 	  "**Related:** `POST /api/v1/system/reboot`.",
 	  NULL, 0, NULL, &restart, false,
-	  Answers202, HTTPD_NO_REFUSALS },
+	  Answers202, HTTPD_REFUSALS(kPowerRefusals) },
 };
 
 const ToolFlag kSystemTools[] = {
@@ -581,7 +605,9 @@ const ToolFlag kSystemTools[] = {
 	HTTPD_TOOL_AS(Method::Get, "/api/v1/system/standby", "standby_state",
 		"Whether the box is in standby."),
 	HTTPD_TOOL_AS(Method::Post, "/api/v1/system/standby", "set_standby",
-		"Puts the box into standby (on true) or wakes it (on false). cec false leaves the television's power as it is for this change."),
+		"Puts the box into standby (on true) or wakes it (on false). cec false leaves the television's power as it is for this change. "
+		"While a plugin the box started runs, going to standby refuses with plugin-running, and waking may "
+		"happen only once the plugin waits for a key or has ended."),
 };
 
 } // namespace

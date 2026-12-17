@@ -359,12 +359,14 @@ class CSettingsTextGuard
 
 /* Every writer of a text setting in the tree is to go through one of these
    three. Not yet: the strings of the GLCD theme, which the GLCD thread writes
-   as well, and the members of the containers among the settings - the
-   std::list members, of which nhttpd's xmltv list request rewrites three, and
-   the usermenu entries, whose elements the loop replaces whole. Every load of
-   the bouquets, on the box's loop as well as on the channel daemon's thread
-   and the scan's, empties and refills xmltv_xml_auto, and does so under the
-   guard (CNeutrinoApp::g_settings_xmltv_xml_auto_clear and _pushback).
+   as well, and the members of the containers among the settings - the web
+   channel and guide lists, which only the loop rewrites, and the usermenu
+   entries, whose elements the loop replaces whole. The one list written off
+   the loop is xmltv_xml_auto: every
+   load of the bouquets, on the box's loop as well as on the channel daemon's
+   thread and the scan's, empties and refills it, and does so under the guard
+   (CNeutrinoApp::g_settings_xmltv_xml_auto_clear and _pushback); it is read
+   only as the copy settingsCopy below takes.
 
    Where one assignment of a string is not the unit, the writer holds
    CSettingsTextGuard itself: the string input and the extended input for each
@@ -471,6 +473,8 @@ struct SNeutrinoSettings
 	int hdmi_cec_mode;
 	int hdmi_cec_view_on;
 	int hdmi_cec_standby;
+	int hdmi_cec_wakeup;	// the television switching to the box wakes it
+	int hdmi_cec_sleep;	// the television switching away or going to standby puts the box to sleep
 	int hdmi_cec_volume;
 
 	// volume
@@ -553,7 +557,7 @@ struct SNeutrinoSettings
 		LCD_SHOW_VOLUME,
 		LCD_AUTODIMM,
 		LCD_DEEPSTANDBY_BRIGHTNESS,
-#if HAVE_LIBSTB_HAL
+#if !HAVE_CST_HARDWARE
 		LCD_EPGMODE,
 #endif
 		LCD_SETTING_COUNT
@@ -611,6 +615,23 @@ struct SNeutrinoSettings
 	int minimode;
 
 	int filesystem_is_utf8;
+
+	/* libstb-hal's debug output, the mask HAL_DEBUG takes (one bit per
+	   component, see hal_debug.h). Unless a HAL_DEBUG set from elsewhere is
+	   in the environment, the script that starts neutrino and the restart
+	   from the menu hand a positive mask on to the next start as HAL_DEBUG
+	   and leave HAL_DEBUG unset otherwise; the members after it are the
+	   bits the menu offers */
+	int hal_debug;
+	int hal_debug_audio;
+	int hal_debug_video;
+	int hal_debug_demux;
+	int hal_debug_play;
+	int hal_debug_power;
+	int hal_debug_init;
+	int hal_debug_ca;
+	int hal_debug_record;
+	int hal_debug_player;
 
 	// shutdown
 	int shutdown_count;
@@ -796,7 +817,7 @@ struct SNeutrinoSettings
 #if ENABLE_PIP
 		P_MAIN_AVINPUT_PIP,
 #endif
-		P_MAIN_SCRIPTS,
+		P_MAIN_SHELL,
 		P_MAIN_LUA,
 		P_MAIN_PYTHON,
 		P_MAIN_SETTINGS,
@@ -865,7 +886,7 @@ struct SNeutrinoSettings
 		// plugins types
 		P_UMENU_PLUGIN_TYPE_GAMES,
 		P_UMENU_PLUGIN_TYPE_TOOLS,
-		P_UMENU_PLUGIN_TYPE_SCRIPTS,
+		P_UMENU_PLUGIN_TYPE_SHELL,
 		P_UMENU_PLUGIN_TYPE_LUA,
 		P_UMENU_PLUGIN_TYPE_PYTHON,
 
@@ -880,6 +901,7 @@ struct SNeutrinoSettings
 
 	// webtv
 	int webtv_xml_auto;
+	int webtv_xml_mediathek;
 	int webtv_stream_restart_attempts;
 	int webtv_dns_diagnostics;
 	std::list<std::string> webtv_xml;
@@ -903,7 +925,7 @@ struct SNeutrinoSettings
 	std::string plugins_game;
 	std::string plugins_lua;
 	std::string plugins_python;
-	std::string plugins_script;
+	std::string plugins_shell;
 	std::string plugins_tool;
 
 	// default plugin for movieplayer
@@ -1288,14 +1310,14 @@ struct SNeutrinoSettings
 		ITEM_BOXINFO = 17,
 		ITEM_CAM = 18,
 		ITEM_CLOCK = 19,
-		ITEM_GAMES = 20,
-		ITEM_SCRIPTS = 21,
+		ITEM_PLUGINS_GAMES = 20,
+		ITEM_PLUGINS_SHELL = 21,
 		ITEM_ECMINFO = 22,
 		ITEM_CAMD_RESET = 23,
 		ITEM_INFOICONS = 24,
 		ITEM_FILEPLAY_VIDEO = 26,
-		ITEM_TOOLS = 27,
-		ITEM_LUA = 28,
+		ITEM_PLUGINS_TOOLS = 27,
+		ITEM_PLUGINS_LUA = 28,
 		ITEM_TUNER_RESTART = 29,
 		ITEM_HDDMENU = 30,
 		ITEM_AUDIOPLAYER = 31,
@@ -1308,7 +1330,9 @@ struct SNeutrinoSettings
 		ITEM_FILEPLAY_AUDIO = 38,
 		ITEM_TIMESHIFT = 39,
 		ITEM_LCD4LINUX = 40,
-		ITEM_PYTHON = 41,
+		ITEM_PLUGINS_PYTHON = 41,
+		ITEM_PLUGINS = 42, // tools, shell scripts, Lua and Python plugins in one list, as in the main menu
+		ITEM_PLUGINS_SCRIPTAPI = 43, // Lua and Python plugins, what the script API serves, in one list
 
 		ITEM_MAX // MUST be always the last in the list
 	} USER_ITEM;

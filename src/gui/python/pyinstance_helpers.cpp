@@ -16,17 +16,22 @@
  */
 
 #include "pyinstance_helpers.h"
+#include "pyinstance.h"
 
 #include <config.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
+#include <pthread.h>
+
 #include <global.h>
 #include <system/debug.h>
 #include <gui/components/cc.h>
+#include <gui/widget/msgbox.h>
 #include <neutrino.h>
 #include <scriptapi/script_color.h>
+#include <scriptapi/script_deprecated.h>
 
 bool pyHaveKeywords(PyObject *kw)
 {
@@ -252,11 +257,14 @@ std::string pyScriptWhere(void)
 }
 
 
-/* A colour a script named as one of the box's own is resolved where the window
- * of a script resolves it, so that a window and a widget of a script cannot
- * come to resolve one differently. */
-CComponentsForm *pyLookupParentForm(PyObject *kw, const char *what)
+/* The form and its owner come out of one capsule, read once: the object kw
+ * names may have been handed the capsule by the owner, and a second read
+ * of its attribute could give the capsule of another one. A capsule that
+ * holds no owner gives no form. */
+CComponentsForm *pyLookupParentForm(PyObject *kw, const char *what, PyObject **owner)
 {
+	*owner = NULL;
+
 	PyObject *item = NULL;
 	if (!pyLookupObject(kw, what, &item))
 		return NULL;
@@ -269,56 +277,198 @@ CComponentsForm *pyLookupParentForm(PyObject *kw, const char *what)
 	}
 
 	CComponentsForm *form = NULL;
+	PyObject *holder = NULL;
 	if (PyCapsule_CheckExact(capsule))
+	{
 		form = (CComponentsForm *)PyCapsule_GetPointer(capsule, PY_FORM_CAPSULE);
-	if (form == NULL)
+		if (form != NULL)
+			holder = (PyObject *)PyCapsule_GetContext(capsule);
+	}
+	if (form == NULL || holder == NULL)
+	{
 		PyErr_Clear();
+		Py_DECREF(capsule);
+		return NULL;
+	}
+
+	Py_INCREF(holder);
 	Py_DECREF(capsule);
+	*owner = holder;
 	return form;
 }
 
 
 
-/* The three notices below say what the Lua bindings say, out of the same
- * locale strings: a script being carried over from one language to the
- * other is told the same things about what to write instead. */
+/* The notices below say what the Lua bindings say, out of the same locale
+ * strings: a script being carried over from one language to the other is
+ * told the same things about what to write instead. The sentences stand in
+ * the script API, scriptapi/script_deprecated.h. */
 void pyParamBoolDeprecated(const char *val)
 {
-	std::string where = pyScriptWhere();
-	printf("[Python Script] \33[1;31m%s\33[0m %s (\33[31m\"%s\"\33[0m)\n"
-	       "                      %s \33[32mTrue\33[0m.\n"
-	       "                      (%s)\n",
-	       g_Locale->getText(LOCALE_LUA_BOOLPARAM_DEPRECATED1),
-	       g_Locale->getText(LOCALE_LUA_BOOLPARAM_DEPRECATED2), val,
-	       g_Locale->getText(LOCALE_LUA_BOOLPARAM_DEPRECATED3),
-	       where.c_str());
+	ScriptDeprecated::paramBool("Python", pyScriptWhere(), val, "True");
 }
 
 void pyParamDeprecated(const char *oldParam, const char *newParam)
 {
-	std::string where = pyScriptWhere();
-	printf("[Python Script] \33[1;31m%s\33[0m %s \33[33m%s\33[0m %s \33[1;33m%s\33[0m.\n"
-	       "                      (%s)\n",
-	       g_Locale->getText(LOCALE_LUA_FUNCTION_DEPRECATED1),
-	       g_Locale->getText(LOCALE_LUA_PARAMETER_DEPRECATED2), oldParam,
-	       g_Locale->getText(LOCALE_LUA_FUNCTION_DEPRECATED3), newParam,
-	       where.c_str());
+	ScriptDeprecated::param("Python", pyScriptWhere(), oldParam, newParam);
 }
 
 void pyFunctionDeprecated(const char *oldFunc, const char *newFunc)
 {
-	std::string where = pyScriptWhere();
-	printf("[Python Script] \33[1;31m%s\33[0m %s \33[33m%s\33[0m %s \33[1;33m%s\33[0m.\n"
-	       "                      (%s)\n",
-	       g_Locale->getText(LOCALE_LUA_FUNCTION_DEPRECATED1),
-	       g_Locale->getText(LOCALE_LUA_FUNCTION_DEPRECATED2), oldFunc,
-	       g_Locale->getText(LOCALE_LUA_FUNCTION_DEPRECATED3), newFunc,
-	       where.c_str());
+	ScriptDeprecated::function("Python", pyScriptWhere(), oldFunc, newFunc);
 }
 
 void pyObsoleteHideParameter(void)
 {
-	std::string where = pyScriptWhere();
-	printf("\33[1;31m[Python script warning]\33[0m %s: Obsolete parameter for hide() in use, please remove!\n",
-	       where.c_str());
+	ScriptDeprecated::hideParameter("Python", pyScriptWhere());
+}
+
+/* The remote. A thread asks for it with a ticket and gets it when its
+ * ticket is served, so it is handed on in the order it was asked for. Only
+ * the thread that holds it can take it again, and only that one lets go of
+ * it. */
+static pthread_mutex_t remote_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t remote_cond = PTHREAD_COND_INITIALIZER;
+static unsigned long remote_next = 0;		/* the next ticket handed out */
+static unsigned long remote_serving = 0;	/* the ticket whose turn it is */
+static bool remote_held = false;
+static pthread_t remote_owner;
+static int remote_depth = 0;
+
+/* Takes the remote without waiting: where this thread holds it already, or
+ * where nobody holds it and nobody waits for it. */
+static bool remoteTryLock(void)
+{
+	bool got = false;
+	pthread_mutex_lock(&remote_mutex);
+	if (remote_held && pthread_equal(remote_owner, pthread_self()))
+	{
+		remote_depth++;
+		got = true;
+	}
+	else if (!remote_held && remote_next == remote_serving)
+	{
+		remote_next++;
+		remote_held = true;
+		remote_owner = pthread_self();
+		remote_depth = 1;
+		got = true;
+	}
+	pthread_mutex_unlock(&remote_mutex);
+	return got;
+}
+
+/* Waits for the remote and takes it depth times. */
+static void remoteLock(int depth)
+{
+	pthread_mutex_lock(&remote_mutex);
+	if (remote_held && pthread_equal(remote_owner, pthread_self()))
+	{
+		remote_depth += depth;
+		pthread_mutex_unlock(&remote_mutex);
+		return;
+	}
+	unsigned long ticket = remote_next++;
+	while (remote_held || ticket != remote_serving)
+		pthread_cond_wait(&remote_cond, &remote_mutex);
+	remote_held = true;
+	remote_owner = pthread_self();
+	remote_depth = depth;
+	pthread_mutex_unlock(&remote_mutex);
+}
+
+/* Lets go of the remote once, or altogether, and answers how often it was
+ * let go of: 0 where this thread does not hold it. */
+static int remoteUnlock(bool altogether)
+{
+	int depth = 0;
+	pthread_mutex_lock(&remote_mutex);
+	if (remote_held && pthread_equal(remote_owner, pthread_self()))
+	{
+		depth = altogether ? remote_depth : 1;
+		remote_depth -= depth;
+		if (remote_depth == 0)
+		{
+			remote_held = false;
+			remote_serving++;
+			pthread_cond_broadcast(&remote_cond);
+		}
+	}
+	pthread_mutex_unlock(&remote_mutex);
+	return depth;
+}
+
+/* Waits for the remote; where the thread holds the interpreter, it lets the
+ * interpreter go meanwhile, since the thread that holds the remote may need
+ * the interpreter before it can let go of the remote. */
+static void remoteLockLettingGo(int depth)
+{
+	if (PyGILState_Check())
+	{
+		Py_BEGIN_ALLOW_THREADS
+		remoteLock(depth);
+		Py_END_ALLOW_THREADS
+	}
+	else
+		remoteLock(depth);
+}
+
+CPyRemote::CPyRemote(bool wait) : is_held(false)
+{
+	if (remoteTryLock())
+		is_held = true;
+	else if (wait)
+	{
+		remoteLockLettingGo(1);
+		is_held = true;
+	}
+}
+
+CPyRemote::~CPyRemote()
+{
+	if (is_held)
+		remoteUnlock(false);
+}
+
+int CPyRemote::suspend(void)
+{
+	return remoteUnlock(true);
+}
+
+void CPyRemote::resume(int depth)
+{
+	if (depth > 0)
+		remoteLock(depth);
+}
+
+CPyRemoteLetGo::CPyRemoteLetGo() : depth(remoteUnlock(true))
+{
+}
+
+CPyRemoteLetGo::~CPyRemoteLetGo()
+{
+	if (depth > 0)
+		remoteLockLettingGo(depth);
+}
+
+void pyShowError(const char *msg, const char *title)
+{
+	/* the remote first, then the interpreter, as for every dialog of a
+	   script: a caller without the interpreter, such as a script whose file
+	   cannot be read, takes it here, so that no thread of a script draws
+	   beside the message */
+	CPyRemote remote;
+	/* only a caller without it takes the interpreter: taken and let go of
+	   again by a caller that holds it, on a thread whose thread state is
+	   being taken down, it would take that state down a second time */
+	bool take = PythonInstReady() && !PyGILState_Check();
+	PyGILState_STATE gstate = PyGILState_UNLOCKED;
+	if (take)
+		gstate = PyGILState_Ensure();
+	if (title != NULL)
+		DisplayErrorMessage(msg, std::string(title));
+	else
+		DisplayErrorMessage(msg);
+	if (take)
+		PyGILState_Release(gstate);
 }

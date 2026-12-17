@@ -22,6 +22,7 @@
 #include "support/fakes.h"
 #include "coreapi/archive.h"
 #include "coreapi/channels.h"
+#include "coreapi/base/editgate.h"
 
 #include <neutrinoMessages.h>
 #include <timerdclient/timerdtypes.h>
@@ -75,6 +76,28 @@ TEST_CASE("the payload address checks need a string that is not copy on write", 
 	std::string a(200, 'x');
 	std::string b(a);
 	REQUIRE(a.data() != b.data());
+}
+
+/* The age a web channel's name carries, as the box reads it before it plays one. An
+   age counts at the start of the name or after a character that is not a digit, and a
+   find right after a digit does not end the search for a later one. */
+TEST_CASE("the age in a web channel's name counts only where no digit stands before it", "[channels]")
+{
+	CHECK(channels::nameAge("Film 18+") == 18);
+	CHECK(channels::nameAge("18+ Film") == 18);
+	CHECK(channels::nameAge("1 18+") == 18);
+	CHECK(channels::nameAge("Kids 6+") == 6);
+	CHECK(channels::nameAge("Radio 50+") == -1);
+	CHECK(channels::nameAge("Top 100+") == -1);
+	CHECK(channels::nameAge("Kanal 118+") == -1);
+	CHECK(channels::nameAge("Sender 116+") == -1);
+	CHECK(channels::nameAge("Radio 50+ Film 16+") == 16);
+	CHECK(channels::nameAge("118+ and 18+") == 18);
+	// the marks are tried from the highest age down, wherever each stands
+	CHECK(channels::nameAge("6+ and 18+") == 18);
+	CHECK(channels::nameAge("118+ and 16+") == 16);
+	CHECK(channels::nameAge("0+") == 0);
+	CHECK(channels::nameAge("") == -1);
 }
 
 TEST_CASE("list splits on radio rather than on a single service kind", "[channels]")
@@ -461,6 +484,114 @@ TEST_CASE("a zap to an id nobody has is not posted", "[channels]")
 	REQUIRE(r.error().code == ErrorCode::NoSuchChannel);
 	REQUIRE(r.error().message == std::string("no channel with that id"));
 	// A posted command answers nothing, so this one would be lost unseen.
+	REQUIRE(sink.posted.empty());
+}
+
+TEST_CASE("a plugin on the screen is said before every other conflict of a zap or a mode change", "[channels]")
+{
+	FakeChannelSource fake;
+	fake.channels.push_back(mk(ERSTE, ERSTE_NAME, ServiceKind::Tv));
+	fake.mode = NeutrinoModes::mode_standby;
+	fake.zap_possible = false;
+	InstalledChannelSource installed_source(&fake);
+
+	FakeCommandSink sink;
+	InstalledSink installed_sink(&sink);
+
+	FakePluginSource plugins;
+	plugins.running = true;
+	InstalledPluginSource installed_plugins(&plugins);
+
+	// A tuner held, a file playing and standby all at once: the plugin is what is said.
+	archive::notePlaying("/media/hdd/movie/one.ts");
+	Result<void> z = channels::zap(ERSTE, false, false);
+	Result<void> m = channels::setMode(channels::Mode::Radio, false);
+	fake.mode_status = Status::NotFound;
+	Result<void> starting = channels::setMode(channels::Mode::Radio, false);
+	archive::notePlaying(std::string());
+
+	REQUIRE_FALSE(z.ok());
+	REQUIRE(z.error().code == ErrorCode::PluginRunning);
+	REQUIRE_FALSE(m.ok());
+	REQUIRE(m.error().code == ErrorCode::PluginRunning);
+	REQUIRE_FALSE(starting.ok());
+	REQUIRE(starting.error().code == ErrorCode::PluginRunning);
+	REQUIRE(sink.posted.empty());
+}
+
+TEST_CASE("a zap while a plugin holds the screen is refused and not posted", "[channels]")
+{
+	FakeChannelSource fake;
+	fake.channels.push_back(mk(ERSTE, ERSTE_NAME, ServiceKind::Tv));
+	fake.mode = NeutrinoModes::mode_tv;
+	InstalledChannelSource installed_source(&fake);
+
+	FakeCommandSink sink;
+	InstalledSink installed_sink(&sink);
+
+	FakePluginSource plugins;
+	plugins.running = true;
+	InstalledPluginSource installed_plugins(&plugins);
+
+	// Neither flag lets a zap past a plugin: the loop would take it only once the plugin ends.
+	Result<void> refused = channels::zap(ERSTE, true, true);
+	REQUIRE_FALSE(refused.ok());
+	REQUIRE(refused.error().status == Status::Conflict);
+	REQUIRE(refused.error().code == ErrorCode::PluginRunning);
+	REQUIRE(refused.error().message == std::string("a plugin the box started has not returned yet"));
+	REQUIRE(sink.posted.empty());
+
+	plugins.running = false;
+	REQUIRE(channels::zap(ERSTE, false, false).ok());
+	REQUIRE(sink.posted.size() == 1);
+	REQUIRE(sink.posted[0].first == NeutrinoMessages::ZAPTO);
+	REQUIRE(takePayload(sink.posted[0].second).channel_id == ERSTE);
+}
+
+TEST_CASE("a mode change while a plugin holds the screen is refused and not posted", "[channels]")
+{
+	FakeChannelSource fake;
+	fake.channels.push_back(mk(ERSTE, ERSTE_NAME, ServiceKind::Tv));
+	fake.mode = NeutrinoModes::mode_tv;
+	InstalledChannelSource installed_source(&fake);
+
+	FakeCommandSink sink;
+	InstalledSink installed_sink(&sink);
+
+	FakePluginSource plugins;
+	plugins.running = true;
+	InstalledPluginSource installed_plugins(&plugins);
+
+	Result<void> refused = channels::setMode(channels::Mode::Radio, true);
+	REQUIRE_FALSE(refused.ok());
+	REQUIRE(refused.error().status == Status::Conflict);
+	REQUIRE(refused.error().code == ErrorCode::PluginRunning);
+	REQUIRE(refused.error().message == std::string("a plugin the box started has not returned yet"));
+	REQUIRE(sink.posted.empty());
+
+	plugins.running = false;
+	REQUIRE(channels::setMode(channels::Mode::Radio, false).ok());
+	REQUIRE(sink.posted.size() == 1);
+	REQUIRE(sink.posted[0].first == NeutrinoMessages::CHANGEMODE);
+}
+
+TEST_CASE("a zap to an id nobody has says so while a plugin holds the screen", "[channels]")
+{
+	FakeChannelSource fake;
+	fake.channels.push_back(mk(ERSTE, ERSTE_NAME, ServiceKind::Tv));
+	fake.mode = NeutrinoModes::mode_tv;
+	InstalledChannelSource installed_source(&fake);
+
+	FakeCommandSink sink;
+	InstalledSink installed_sink(&sink);
+
+	FakePluginSource plugins;
+	plugins.running = true;
+	InstalledPluginSource installed_plugins(&plugins);
+
+	Result<void> refused = channels::zap(ABSENT, false, false);
+	REQUIRE_FALSE(refused.ok());
+	REQUIRE(refused.error().code == ErrorCode::NoSuchChannel);
 	REQUIRE(sink.posted.empty());
 }
 
@@ -890,4 +1021,138 @@ TEST_CASE("waking without the television posts nothing where it is not asked for
 	REQUIRE(channels::wakeLeavingTv(true, false).ok());
 	REQUIRE(sink.posted.size() == 1);
 	REQUIRE(sink.posted[0].first == NeutrinoMessages::STANDBY_OFF);
+}
+
+namespace
+{
+
+/* What the gate let the box do while a writer waited for the daemon: set by the hook the
+   fake runs on every try of the wait. */
+editgate::BoxEdit *box_probe = NULL;
+bool box_got_in = false;
+
+void boxTriesToEdit()
+{
+	if (box_probe->take())
+	{
+		box_got_in = true;
+		box_probe->giveBack();
+	}
+}
+
+void ownBouquet(FakeChannelSource &fake)
+{
+	BouquetInfo own;
+	own.id = 1;
+	own.name = "Eigen";
+	own.user_bouquet = true;
+	fake.bouquets.push_back(own);
+	BouquetInfo other;
+	other.id = 2;
+	other.name = "Zweites";
+	other.user_bouquet = true;
+	fake.bouquets.push_back(other);
+}
+
+} // namespace
+
+TEST_CASE("every bouquet change is refused while the box edits its bouquets, and reaches nothing",
+          "[channels][editgate]")
+{
+	FakeChannelSource fake;
+	ownBouquet(fake);
+	InstalledChannelSource installed_source(&fake);
+	editgate::BoxEdit edit;
+	REQUIRE(edit.take());
+
+	const Result<void> answers[] = {
+		channels::addBouquet("Neu"),
+		channels::renameBouquet("Eigen", "Anders"),
+		channels::moveBouquet("Eigen", channels::Direction::Down),
+		channels::deleteBouquet("Eigen"),
+		channels::setBouquetHidden("Eigen", true),
+		channels::setBouquetLock("Eigen", true),
+		channels::setBouquetChannels("Eigen", ChannelIdList(), channels::Mode::Tv),
+		channels::reloadChannels(false),
+		channels::reloadChannels(true),
+	};
+	for (size_t i = 0; i < sizeof(answers) / sizeof(answers[0]); i++)
+	{
+		INFO(i);
+		REQUIRE_FALSE(answers[i].ok());
+		CHECK(answers[i].error().code == ErrorCode::BouquetsEditedAtBox);
+		CHECK(answers[i].error().status == Status::Busy);
+	}
+
+	CHECK(fake.saves == 0u);
+	CHECK(fake.reloads == 0u);
+	CHECK(fake.reinits == 0u);
+	CHECK(fake.awaits == 0u);
+	CHECK(fake.settles == 0u);
+	CHECK(fake.bouquets[0].name == "Eigen");
+
+	// With the box out of it the same change goes through.
+	edit.giveBack();
+	CHECK(channels::renameBouquet("Eigen", "Anders").ok());
+	CHECK(fake.bouquets[0].name == "Anders");
+}
+
+TEST_CASE("a change whose own wait saw the daemon through does not wait again", "[channels][editgate]")
+{
+	FakeChannelSource fake;
+	ownBouquet(fake);
+	InstalledChannelSource installed_source(&fake);
+
+	REQUIRE(channels::setBouquetHidden("Eigen", true).ok());
+	CHECK(fake.awaits == 1u);
+	CHECK(fake.settles == 0u);
+
+	// A change refused before anything is sent has nothing to wait for.
+	REQUIRE_FALSE(channels::deleteBouquet("Niemand").ok());
+	REQUIRE_FALSE(channels::renameBouquet("Eigen", "Zweites").ok());
+	CHECK(fake.settles == 0u);
+}
+
+TEST_CASE("a change holds the box out until the daemon has confirmed it", "[channels][editgate]")
+{
+	FakeChannelSource fake;
+	ownBouquet(fake);
+	InstalledChannelSource installed_source(&fake);
+	editgate::BoxEdit edit;
+	box_probe = &edit;
+	box_got_in = false;
+	fake.on_settle = &boxTriesToEdit;
+
+	SECTION("its own wait did not come back")
+	{
+		fake.await_status = Status::Internal;
+		CHECK_FALSE(channels::setBouquetHidden("Eigen", true).ok());
+		CHECK(fake.settles == 1u);
+		CHECK(fake.settle_tries == 1u);
+	}
+	SECTION("the daemon did not take the command")
+	{
+		fake.write_status = Status::Internal;
+		CHECK_FALSE(channels::setBouquetLock("Eigen", true).ok());
+		CHECK(fake.settles == 1u);
+	}
+	SECTION("the daemon answers only after two tries")
+	{
+		fake.await_status = Status::Internal;
+		fake.settle_failures = 2;
+		CHECK_FALSE(channels::deleteBouquet("Eigen").ok());
+		CHECK(fake.settles == 1u);
+		CHECK(fake.settle_tries == 3u);
+	}
+	SECTION("a reading of the lists the daemon did not answer")
+	{
+		fake.reload_channels_status = Status::Internal;
+		CHECK_FALSE(channels::reloadChannels(false).ok());
+		CHECK(fake.settles == 1u);
+	}
+	CHECK_FALSE(box_got_in);
+	CHECK(edit.take());
+	edit.giveBack();
+	fake.on_settle = NULL;
+	box_probe = NULL;
 }

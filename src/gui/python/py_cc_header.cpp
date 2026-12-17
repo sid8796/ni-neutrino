@@ -34,6 +34,7 @@ typedef struct
 {
 	PyObject_HEAD
 	CPyCCHeader *d;
+	PyObject *parent;	/* the window, held while this lives */
 } PyCCHeaderObject;
 
 static PyTypeObject *ccheader_type = NULL;
@@ -64,7 +65,8 @@ PyObject *CPythonInstCCHeader::CCHeaderNew(PyTypeObject *type, PyObject *args, P
 		return NULL;
 	}
 
-	CComponentsForm *pw = pyLookupParentForm(kwds, "parent");
+	PyObject *parent_window = NULL;
+	CComponentsForm *pw = pyLookupParentForm(kwds, "parent", &parent_window);
 
 	long x = 10, y = 10, dx = 100, dy = 100, buttons = 0;
 	long shadow_mode = CC_SHADOW_OFF;
@@ -105,10 +107,12 @@ PyObject *CPythonInstCCHeader::CCHeaderNew(PyTypeObject *type, PyObject *args, P
 	if (self == NULL)
 	{
 		PyErr_Clear();
+		Py_XDECREF(parent_window);
 		return NULL;
 	}
 
 	self->d = new CPyCCHeader(pars);
+	self->parent = parent_window;
 	return (PyObject *)self;
 }
 
@@ -127,6 +131,7 @@ void CPythonInstCCHeader::CCHeaderDelete(PyObject *self)
 	PyCCHeaderObject *o = (PyCCHeaderObject *)self;
 	delete o->d;
 	o->d = NULL;
+	Py_CLEAR(o->parent);
 	Py_TYPE(self)->tp_free(self);
 }
 

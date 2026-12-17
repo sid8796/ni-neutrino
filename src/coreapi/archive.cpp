@@ -23,6 +23,7 @@
 
 #include "coreapi/channels.h"
 #include "coreapi/library.h"
+#include "coreapi/plugins.h"
 #include "coreapi/recordings.h"
 #include "coreapi/base/deps.h"
 #include "coreapi/base/errors.h"
@@ -944,6 +945,9 @@ Result<void> play(const std::string &id, bool wake, bool stop_playback, bool cec
 	Result<Entry> e = find(id);
 	if (!e.ok())
 		return fail(e.error());
+	Result<void> screen = plugins::screenFree();
+	if (!screen.ok())
+		return screen;
 	Result<void> free = playbackAllows(stop_playback);
 	if (!free.ok())
 		return free;
@@ -1035,6 +1039,18 @@ Result<void> playbackAllows(bool stop_playback)
 	if (!now.empty() && !timeshift && !stop_playback)
 		return fail(Status::Conflict, ErrorCode::PlaybackRunning, "something is playing in the movie player");
 	return ok();
+}
+
+Result<void> playerIdle()
+{
+	std::string now;
+	bool timeshift = false;
+	playingNow(now, timeshift);
+	if (now.empty())
+		return ok();
+	return fail(Status::Conflict, ErrorCode::PlaybackRunning,
+		    timeshift ? "the box plays back its time shift"
+			      : "the movie player plays a recording, a file or a stream");
 }
 
 namespace internal

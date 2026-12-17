@@ -124,6 +124,16 @@ int CTimerdClient::getSleepTimerRemaining()
 	{
 		CTimerd::responseGetTimer timer;
 		getTimer( timer, timerID);
+		/* timerd keeps a sleep timer that was stopped or deleted, marked
+		   finished or terminated, until its timer thread reschedules or
+		   removes it, and does the same with an overdue repeating one it
+		   read back at start; its alarm time no longer counts then. For an
+		   id it no longer has it answers with a zeroed timer, which
+		   getTimer() also hands back after a failed read. */
+		if (timer.eventID != timerID
+		    || timer.eventState == CTimerd::TIMERSTATE_HASFINISHED
+		    || timer.eventState == CTimerd::TIMERSTATE_TERMINATED)
+			return 0;
 		int min=(((timer.alarmTime + 1 - time(NULL)) / 60)+1); //aufrunden auf n�chst gr��erere Min.
 		if(min <1)
 			min=1;
@@ -184,7 +194,10 @@ void CTimerdClient::getTimer( CTimerd::responseGetTimer &timer, unsigned timerID
 	send(CTimerdMsg::CMD_GETTIMER, (char*)&timerID, sizeof(timerID));
 
 	CTimerd::responseGetTimer response;
-	receive_data((char*)&response, sizeof(CTimerd::responseGetTimer));
+	/* A timer that did not arrive whole goes back zeroed, the answer timerd
+	   gives for an id it does not know. */
+	if (!receive_data((char*)&response, sizeof(CTimerd::responseGetTimer)))
+		memset(&response, 0, sizeof(response));
 	timer = response;
 	close_connection();
 }
@@ -232,7 +245,10 @@ bool CTimerdClient::modifyTimerEvent(int eventid, time_t announcetime, time_t al
 bool CTimerdClient::modifyRecordTimerEvent(int eventid, time_t announcetime, time_t alarmtime, time_t stoptime, CTimerd::CTimerEventRepeat evrepeat, uint32_t repeatcount,
 					   const char * const recordingdir)
 {
+	/* Cleared first: the block goes out whole, and the copy leaves the last
+	   byte of the field for the end of the string. */
 	CTimerdMsg::commandRecordDir rdir;
+	memset(&rdir, 0, sizeof(rdir));
 	strncpy(rdir.recDir,recordingdir,RECORD_DIR_MAXLEN-1);
 	return modifyTimerEvent(eventid,announcetime,alarmtime,stoptime,evrepeat,repeatcount,&rdir,sizeof(rdir));
 }
@@ -240,8 +256,7 @@ bool CTimerdClient::modifyRecordTimerEvent(int eventid, time_t announcetime, tim
 
 bool CTimerdClient::rescheduleTimerEvent(int eventid, time_t diff)
 {
-	rescheduleTimerEvent(eventid,diff,diff,diff);
-	return true;
+	return rescheduleTimerEvent(eventid,diff,diff,diff);
 }
 //-------------------------------------------------------------------------
 
@@ -259,7 +274,9 @@ bool CTimerdClient::rescheduleTimerEvent(int eventid, time_t announcediff, time_
 	send(CTimerdMsg::CMD_RESCHEDULETIMER, (char*) &msgModifyTimer, sizeof(msgModifyTimer));
 
 	CTimerdMsg::responseStatus response;
-	receive_data((char*)&response, sizeof(response));
+	/* The status counts only when the answer arrived whole. */
+	if (!receive_data((char*)&response, sizeof(response)))
+		response.status = false;
 
 	close_connection();
 	return response.status;
@@ -297,6 +314,22 @@ bool CTimerdClient::checkDoubleUnlocked(CTimerd::CTimerEventTypes evType, void* 
 {
 	if (evType != CTimerd::TIMER_RECORD && evType != CTimerd::TIMER_ZAPTO)
 		return false;//skip check not zap and record timer
+
+	/* A recording asked for with the safety margin is filed by timerd with
+	   the margin already taken off its announce time and alarm and put on
+	   its stop (timerd.cpp, where the timer is added), and the list holds it
+	   that way. The request is held against those times, or the same
+	   recording sent twice would never match itself. The announce time is
+	   moved only when there is one, as timerd does. */
+	if (evType == CTimerd::TIMER_RECORD && data && static_cast<CTimerd::RecordingInfo*>(data)->recordingSafety)
+	{
+		int pre = 0, post = 0;
+		getRecordingSafetyUnlocked(pre, post);
+		if (announcetime > 0)
+			announcetime -= pre;
+		alarmtime -= pre;
+		stoptime += post;
+	}
 
 	CTimerd::TimerList timerlist;
 	getTimerListUnlocked(timerlist);
@@ -395,7 +428,8 @@ int CTimerdClient::addTimerEvent( CTimerd::CTimerEventTypes evType, void* data, 
 		tri.recordingSafety = ri->recordingSafety;
 		tri.autoAdjustToEPG = ri->autoAdjustToEPG;
 		tri.channel_ci = ri->channel_ci;
-		strncpy(tri.recordingDir, ri->recordingDir, RECORD_DIR_MAXLEN);
+		strncpy(tri.recordingDir, ri->recordingDir, RECORD_DIR_MAXLEN - 1);
+		tri.recordingDir[RECORD_DIR_MAXLEN - 1] = 0;
 		/* The block on the wire has carried a title field all along and
 		   nothing was ever written into it, so the only name a recording
 		   timer could get was the one the daemon looked up in the guide.
@@ -544,7 +578,7 @@ bool CTimerdClient::modifyTimerAPid(int eventid, unsigned char apids)
 }
 
 //-------------------------------------------------------------------------
-void CTimerdClient::setRecordingSafety(int pre, int post)
+bool CTimerdClient::setRecordingSafety(int pre, int post)
 {
 	RequestGuard guard(*this);
 
@@ -552,25 +586,26 @@ void CTimerdClient::setRecordingSafety(int pre, int post)
 	VALGRIND_PARANOIA(data);
 	data.pre = pre;
 	data.post = post;
-	send(CTimerdMsg::CMD_SETRECSAFETY, (char*) &data, sizeof(data)); 
+	bool sent = send(CTimerdMsg::CMD_SETRECSAFETY, (char*) &data, sizeof(data));
 	close_connection();
+	return sent;
 }
 
 //-------------------------------------------------------------------------
-void CTimerdClient::getRecordingSafety(int &pre, int &post)
+bool CTimerdClient::getRecordingSafety(int &pre, int &post)
 {
 	RequestGuard guard(*this);
 
-	getRecordingSafetyUnlocked(pre, post);
+	return getRecordingSafetyUnlocked(pre, post);
 }
 
 //-------------------------------------------------------------------------
-void CTimerdClient::getRecordingSafetyUnlocked(int &pre, int &post)
+bool CTimerdClient::getRecordingSafetyUnlocked(int &pre, int &post)
 {
-	send(CTimerdMsg::CMD_GETRECSAFETY);
 	CTimerdMsg::commandRecordingSafety data;
 
-	bool success = receive_data((char*)&data, sizeof(data));
+	bool success = send(CTimerdMsg::CMD_GETRECSAFETY) &&
+		       receive_data((char*)&data, sizeof(data));
 	close_connection();
 	if (success)
 	{
@@ -579,10 +614,12 @@ void CTimerdClient::getRecordingSafetyUnlocked(int &pre, int &post)
 	}
 	else
 	{
-		/* fill with default values (cf. timermanager.cpp) */
+		/* fill with default values (cf. timermanager.cpp); false says
+		   that these were not read */
 		pre  = 0;
 		post = 0;
 	}
+	return success;
 }
 
 //-------------------------------------------------------------------------

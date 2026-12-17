@@ -91,8 +91,11 @@ class CServiceManager
 
 		/* LoadServices has an entry point on the zapit thread and one on the
 		 * GUI thread, and the scan lists it reads first are outside
-		 * channels_mutex. Taken by that function alone, and always before
-		 * channels_mutex. */
+		 * channels_mutex. It holds this for its whole run; the GUI's
+		 * channelsInit() holds it, through LoadGuard, while it builds its
+		 * lists from the services and the satellite map. Nothing else takes
+		 * it, and it is always taken before channels_mutex, never under
+		 * it. */
 		OpenThreads::Mutex service_load_mutex;
 
 		bool keep_numbers;
@@ -127,8 +130,8 @@ class CServiceManager
 		/* forget_borrowed, where given, is called under the channel lock before a
 		   full reload destroys a single channel: whatever holds borrowed pointers
 		   into the map empties itself there, so no reader that holds the channel
-		   lock ever finds a freed channel in it. It must not take the channel lock
-		   itself. */
+		   lock ever finds a freed channel in it. It must take neither the channel
+		   lock nor the load lock itself. */
 		bool LoadServices(bool only_current, void (*forget_borrowed)() = NULL);
 		void SaveServices(bool tocopy, bool if_changed = false, bool no_deleted = false);
 		bool SaveCurrentServices(transponder_id_t tpid);
@@ -145,6 +148,8 @@ class CServiceManager
 		   bouquet manager zeroes the numbers and hands them out again under
 		   one hold, so that no reader finds them half handed out. */
 		void ResetChannelNumbersLocked(bool bouquets = true, bool numbers = false);
+		// Every channel's count of locked bouquets back to nought; the caller holds the channel lock.
+		void ResetLockCountsLocked();
 		void RemoveChannel(const t_channel_id channel_id);
 		void RemovePosition(t_satellite_position satellitePosition);
 		void RemoveAllChannels();
@@ -168,8 +173,9 @@ class CServiceManager
 		/* Every accessor that hands out a pointer into a channel map stays
 		 * unlocked, because the whole GUI holds such pointers across calls.
 		 * Whoever keeps one has to hold this for as long as it is used.
-		 * GetServiceName, CopyChannel and GetLogoKeys hand back values and
-		 * take it themselves, so none of them may be called under it. */
+		 * GetServiceName, CopyChannel, GetLogoKeys and GetEpgId hand back
+		 * values and take it themselves, so none of them may be called
+		 * under it. */
 		void LockChannels() { channels_mutex.lock(); }
 		void UnlockChannels() { channels_mutex.unlock(); }
 
@@ -181,6 +187,19 @@ class CServiceManager
 			private:
 				ChannelGuard(const ChannelGuard &);
 				ChannelGuard & operator=(const ChannelGuard &);
+		};
+
+		/* service_load_mutex for a scope, for channelsInit(): declared
+		 * right before a ChannelGuard, so both locks are taken in the order
+		 * LoadServices takes them. */
+		class LoadGuard
+		{
+			public:
+				LoadGuard() { CServiceManager::getInstance()->service_load_mutex.lock(); }
+				~LoadGuard() { CServiceManager::getInstance()->service_load_mutex.unlock(); }
+			private:
+				LoadGuard(const LoadGuard &);
+				LoadGuard & operator=(const LoadGuard &);
 		};
 
 		/* Snapshots, so a caller cannot keep a pointer into a map that the
@@ -200,6 +219,9 @@ class CServiceManager
 		 * position is only set when a channel is made. */
 		bool GetLogoKeys(const t_channel_id channel_id, unsigned char &service_type,
 				 t_satellite_position &position, std::string &alternate_logo);
+		/* The EPG id of a channel, NVOD channels included, read under the
+		 * lock: false where neither map knows the channel. */
+		bool GetEpgId(const t_channel_id channel_id, t_channel_id &epg_id);
 
 		tallchans* GetAllChannels(){ return &allchans; };
 		bool GetAllRadioChannels(ZapitChannelList &list, int flags = CZapitChannel::PRESENT);

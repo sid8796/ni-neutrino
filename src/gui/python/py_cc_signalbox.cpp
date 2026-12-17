@@ -36,6 +36,7 @@ typedef struct
 {
 	PyObject_HEAD
 	CPyCCSignalBox *d;
+	PyObject *parent;	/* the window, held while this lives */
 } PyCCSignalBoxObject;
 
 static PyTypeObject *ccsignalbox_type = NULL;
@@ -64,7 +65,8 @@ PyObject *CPythonInstCCSignalbox::CCSignalBoxNew(PyTypeObject *type, PyObject *a
 		return NULL;
 	}
 
-	CComponentsForm *pw = pyLookupParentForm(kwds, "parent");
+	PyObject *parent_window = NULL;
+	CComponentsForm *pw = pyLookupParentForm(kwds, "parent", &parent_window);
 
 	long x = 110, y = 150, dx = 430, dy = 150;
 	bool vertical = true;
@@ -88,10 +90,12 @@ PyObject *CPythonInstCCSignalbox::CCSignalBoxNew(PyTypeObject *type, PyObject *a
 	if (self == NULL)
 	{
 		PyErr_Clear();
+		Py_XDECREF(parent_window);
 		return NULL;
 	}
 
 	self->d = new CPyCCSignalBox(pars);
+	self->parent = parent_window;
 	return (PyObject *)self;
 }
 
@@ -110,6 +114,7 @@ void CPythonInstCCSignalbox::CCSignalBoxDelete(PyObject *self)
 	PyCCSignalBoxObject *o = (PyCCSignalBoxObject *)self;
 	delete o->d;
 	o->d = NULL;
+	Py_CLEAR(o->parent);
 	Py_TYPE(self)->tp_free(self);
 }
 

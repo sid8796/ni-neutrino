@@ -22,6 +22,7 @@
 #define __test_fakes_h__
 
 #include "coreapi/base/deps.h"
+#include "coreapi/osd.h"
 #include "coreapi/settings/settingstable.h"
 
 #include <cstdio>
@@ -122,11 +123,19 @@ struct FakeChannelSource : public coreapi::ChannelSource
 		  saves_at_await(0),
 		  reloads_at_await(0),
 		  await_status(coreapi::Status::Ok),
+		  on_await(NULL),
+		  on_members(NULL),
+		  on_reload(NULL),
+		  rebuilding(false),
 		  writes_dropped(false),
 		  rename_cuts_name(false),
 		  rename_lands_beside(false),
 		  order_ignored(false),
-		  reads_fail_after_write(false) {}
+		  reads_fail_after_write(false),
+		  settles(0),
+		  settle_tries(0),
+		  settle_failures(0),
+		  on_settle(NULL) {}
 
 	coreapi::Status allChannels(bool tv, coreapi::ChannelList &out) const
 	{
@@ -220,6 +229,8 @@ struct FakeChannelSource : public coreapi::ChannelSource
 	{
 		if (bouquets_status != coreapi::Status::Ok)
 			return bouquets_status;
+		if (on_members != NULL)
+			on_members();
 		std::map<uint32_t, coreapi::ChannelList>::const_iterator it = bouquet_members.find(id);
 		if (it == bouquet_members.end())
 			return coreapi::Status::NotFound;
@@ -287,6 +298,8 @@ struct FakeChannelSource : public coreapi::ChannelSource
 
 	coreapi::Status reloadChannels(bool save_services, const std::string &reason)
 	{
+		if (on_reload != NULL)
+			on_reload();
 		if (save_services)
 			services_saved++;
 		reinits++;
@@ -318,6 +331,14 @@ struct FakeChannelSource : public coreapi::ChannelSource
 	unsigned saves_at_await;
 	unsigned reloads_at_await;
 	coreapi::Status await_status;
+	// Called at the wait, for a case that looks at what is held by then.
+	void (*on_await)();
+	// Called at every read of a bouquet's members, for the same.
+	void (*on_members)();
+	// Called at every reading of the channel lists, for the same.
+	void (*on_reload)();
+	// Whether the box is rebuilding its lists, which only the name lookup answers.
+	bool rebuilding;
 
 	/* The box takes the change and makes none of it. Every write answers ok
 	   and the list stands still, which is what a command written to a socket
@@ -360,6 +381,9 @@ struct FakeChannelSource : public coreapi::ChannelSource
 	{
 		if (bouquets_status != coreapi::Status::Ok)
 			return bouquets_status;
+		// as the real source answers while the box rebuilds its lists
+		if (rebuilding)
+			return coreapi::Status::Internal;
 		for (size_t i = 0; i < bouquets.size(); i++)
 		{
 			if (bouquets[i].name != name)
@@ -501,7 +525,32 @@ struct FakeChannelSource : public coreapi::ChannelSource
 		awaits++;
 		saves_at_await = saves;
 		reloads_at_await = reloads;
+		if (on_await != NULL)
+			on_await();
 		return await_status;
+	}
+
+	/* The writer's wait for the daemon: counted per call and per try, so a case
+	   can say a write waited once, not at all, or asked again; settle_failures
+	   tries fail before one is answered, as a daemon too busy to answer in time.
+	   on_settle runs on every try, while the writer still holds the gate. */
+	unsigned settles;
+	unsigned settle_tries;
+	unsigned settle_failures;
+	void (*on_settle)();
+
+	coreapi::Status settleCommands()
+	{
+		settles++;
+		for (;;)
+		{
+			settle_tries++;
+			if (on_settle != NULL)
+				on_settle();
+			if (settle_failures == 0)
+				return coreapi::Status::Ok;
+			settle_failures--;
+		}
 	}
 
 	bool holds(uint32_t id) const
@@ -874,11 +923,58 @@ struct FakeTimerSource : public coreapi::TimerSource
 	}
 };
 
+/* A message sent through coreapi::osd::message() holds the screen until the loop
+   that draws it reports it gone, and no loop runs here: each case starts and ends
+   with the screen free and the real clock. */
 struct InstalledEventSink
 {
-	explicit InstalledEventSink(coreapi::EventSink *s) { coreapi::setEventSink(s); }
-	~InstalledEventSink() { coreapi::setEventSink(0); }
+	explicit InstalledEventSink(coreapi::EventSink *s)
+	{
+		coreapi::setEventSink(s);
+		coreapi::osd::forgetMessageForTest();
+		coreapi::osd::setMessageClockForTest(0);
+	}
+	~InstalledEventSink()
+	{
+		coreapi::setEventSink(0);
+		coreapi::osd::forgetMessageForTest();
+		coreapi::osd::setMessageClockForTest(0);
+	}
 };
+
+/* A message event's body read the way the loop reads it (coreapi::osd::message()): a
+   kind byte, the message's number, then the sender and the text, each ending in a zero
+   byte, the text's the last byte. laid_out is false for a body that is not. */
+struct SentMessage
+{
+	bool        laid_out;
+	int         kind;
+	uint32_t    id;
+	std::string from;
+	std::string text;
+};
+
+inline SentMessage readMessage(const std::string &body)
+{
+	SentMessage m;
+	m.laid_out = false;
+	m.kind = -1;
+	m.id = 0;
+	const size_t head = 1 + sizeof(uint32_t);
+	if (body.size() < head + 2 || body[body.size() - 1] != '\0')
+		return m;
+	const size_t sender_end = body.find('\0', head);
+	if (sender_end == std::string::npos || sender_end >= body.size() - 1)
+		return m;
+	if (body.find('\0', sender_end + 1) != body.size() - 1)
+		return m;
+	m.kind = (unsigned char) body[0];
+	memcpy(&m.id, body.data() + 1, sizeof(m.id));
+	m.from = body.substr(head, sender_end - head);
+	m.text = body.substr(sender_end + 1, body.size() - 1 - (sender_end + 1));
+	m.laid_out = true;
+	return m;
+}
 
 /* Records what it was asked to send, body and all. The body is copied because
    the real sink writes it to a socket before it returns and a caller is free to
@@ -1565,7 +1661,10 @@ struct FakePluginSource : public coreapi::PluginSource
 	// and found no plugins both leave an empty answer behind.
 	mutable unsigned reads;
 
-	FakePluginSource() : list_status(coreapi::Status::Ok), reads(0) {}
+	// What busy() answers: a plugin started and not returned yet
+	bool running;
+
+	FakePluginSource() : list_status(coreapi::Status::Ok), reads(0), running(false) {}
 
 	// One entry made of what a case actually says about it, so a case adding
 	// one does not have to write out the fields it has nothing to say about.
@@ -1574,7 +1673,7 @@ struct FakePluginSource : public coreapi::PluginSource
 		coreapi::PluginInfo one;
 		one.name = name;
 		one.title = title;
-		one.kind = coreapi::PluginKind::Script;
+		one.kind = coreapi::PluginKind::Shell;
 		plugins.push_back(one);
 	}
 
@@ -1585,6 +1684,11 @@ struct FakePluginSource : public coreapi::PluginSource
 			return list_status;
 		out = plugins;
 		return coreapi::Status::Ok;
+	}
+
+	bool busy() const
+	{
+		return running;
 	}
 };
 

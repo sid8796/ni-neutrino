@@ -52,7 +52,10 @@
 
 #include <driver/screen_max.h>
 
+#include <algorithm>
+#include <set>
 #include <alloca.h>
+#include <cstring>
 #include <errno.h>
 #include <fcntl.h>
 #include <fstream>
@@ -74,6 +77,10 @@
 #else
 #define OPKG_CONFIG_OPTIONS ""
 #endif
+
+/* removes the packages installed as dependencies that nothing needs any
+   more, round by round; comes with opkg in ni-buildsystem's images */
+#define OPKG_AUTOREMOVE "/usr/bin/opkg-autoremove"
 
 #define OPKG_BAD_PATTERN_LIST_FILE CONFIGDIR "/bad_package_pattern.list"
 #define OPKG_GOOD_PATTERN_LIST_FILE CONFIGDIR "/good_package_pattern.list"
@@ -115,7 +122,7 @@ static string pm_cmd[CMD_MAX] =
 	OPKG " list-upgradable ",
 	OPKG " -A update ",
 	OPKG OPKG_CONFIG_OPTIONS " upgrade ",
-	OPKG OPKG_CONFIG_OPTIONS " remove ",
+	OPKG OPKG_CONFIG_OPTIONS " remove --autoremove ",
 	OPKG " info ",
 	OPKG OPKG_CONFIG_OPTIONS " install ",
 	OPKG " status ",
@@ -183,8 +190,12 @@ int COPKGManager::exec(CMenuTarget* parent, const string &actionKey)
 		return ret;
 	}
 
+	/* No item under the cursor (an empty menu, or nothing selected yet)
+	   leaves the name empty; the colour keys work without one, and an
+	   empty name matches no package below. */
 	int selected = menu->getSelected();
-	std::string pkg_name = std::string(menu->getItem(selected)->getName());
+	CMenuItem *item = selected >= 0 ? menu->getItem(selected) : NULL;
+	std::string pkg_name = (item && item->getName()) ? item->getName() : "";
 
 	// Toggle expert mode
 	if (actionKey == "rc_yellow")
@@ -220,7 +231,11 @@ int COPKGManager::exec(CMenuTarget* parent, const string &actionKey)
 		if (fileBrowser.exec((*local_dir).c_str()))
 		{
 			string package = fileBrowser.getSelectedFile()->Name;
-			if (!installPackage(package))
+			/* A package of this version may be installed already: opkg
+			   would find it up to date and leave it. Installing it again
+			   from the file is what the user asks for then, and there is
+			   no other way for a package that is in no feed. */
+			if (!installPackage(package, "--force-reinstall"))
 				showError(g_Locale->getText(LOCALE_OPKG_FAILURE_INSTALL), NULL, package);
 				/* errno is never set properly, the string is totally useless.
 				showError(g_Locale->getText(LOCALE_OPKG_FAILURE_INSTALL), strerror(errno), package);
@@ -297,34 +312,28 @@ int COPKGManager::exec(CMenuTarget* parent, const string &actionKey)
 		}
 		else
 		{
-			// allow uninstall...
 			std::string section = pkg_map[pkg_name].section;
-			if (!expert_mode)
-			{
-				// Allow uninstall of optional packages independent of expert mode
-				if (section == "neutrino-plugin" || section == "optional")
-				{	msgBox.setShowedButtons(CMsgBox::mbYes | CMsgBox::mbNo | CMsgBox::mbBack);
-					msgBox.setButtonText(CMsgBox::mbNo, LOCALE_OPKG_BUTTON_UNINSTALL);
-				}
-				else
-					msgBox.setShowedButtons(CMsgBox::mbBack | CMsgBox::mbYes);
-			}
-			else
-			{
-				// Modify uninstall function with expert mode, some system packages should not be touched!
-				if (section.find(" user ") != std::string::npos)
-				{
-					// Allow uninstall with expert mode
-					msgBox.setShowedButtons(CMsgBox::mbYes | CMsgBox::mbNo | CMsgBox::mbBack);
-					msgBox.setButtonText(CMsgBox::mbNo, LOCALE_OPKG_BUTTON_UNINSTALL);
-				}
-				else
-				{
-					// Disallow uninstall with expert mode
-					msgBox.setShowedButtons(CMsgBox::mbBack | CMsgBox::mbYes);
-				}
-			}
-			msgBox.setButtonText(CMsgBox::mbYes, LOCALE_OPKG_BUTTON_REINSTALL);
+			// Allow uninstall of optional packages; in expert mode of
+			// those marked " user " only, some system packages should not
+			// be touched!
+			bool removable = !expert_mode
+				? (section == "neutrino-plugin" || section == "optional")
+				: (section.find(" user ") != std::string::npos);
+			/* Only a package opkg can fetch again can be installed again:
+			   one that is in no feed any more, or the image itself, has
+			   no package file. */
+			bool reinstallable = !pkg_map[pkg_name].filename.empty();
+
+			int buttons = CMsgBox::mbBack;
+			if (reinstallable)
+				buttons |= CMsgBox::mbYes;
+			if (removable)
+				buttons |= CMsgBox::mbNo;
+			msgBox.setShowedButtons(buttons);
+			if (removable)
+				msgBox.setButtonText(CMsgBox::mbNo, LOCALE_OPKG_BUTTON_UNINSTALL);
+			if (reinstallable)
+				msgBox.setButtonText(CMsgBox::mbYes, LOCALE_OPKG_BUTTON_REINSTALL);
 		}
 
 		// Show and execute message handler.
@@ -358,17 +367,61 @@ int COPKGManager::exec(CMenuTarget* parent, const string &actionKey)
 			// User has chosen 'no' (alias: uninstall)
 			if (msg_result == CMsgBox::mbrNo)
 			{
-				std::string info = g_Locale->getText(LOCALE_OPKG_MESSAGEBOX_REMOVE);
-				size_t max_size = info.size() + pkg_name.size() + 1;
-				char loc[max_size];
-				snprintf(loc, max_size, info.c_str(), pkg_name.c_str());
+				// reading the dependents takes several opkg runs
+				loadBox->setMsgText(LOCALE_OPKG_MESSAGEBOX_PLEASE_WAIT);
+				loadBox->paint();
+				std::string required, recommending;
+				getRemovalDependents(pkg_name, required, recommending);
+				loadBox->hide();
 
-				if (ShowMsg(LOCALE_OPKG_TITLE, loc, CMsgBox::mbrCancel, CMsgBox::mbYes | CMsgBox::mbCancel) != CMsgBox::mbrCancel)
+				bool confirmed = false;
+				if (required.empty())
+				{
+					// the question names the packages that recommend this one
+					std::string info = g_Locale->getText(recommending.empty() ? LOCALE_OPKG_MESSAGEBOX_REMOVE : LOCALE_OPKG_MESSAGEBOX_REMOVE_RECOMMENDED);
+					size_t max_size = info.size() + pkg_name.size() + recommending.size() + 1;
+					char loc[max_size];
+					snprintf(loc, max_size, info.c_str(), pkg_name.c_str(), recommending.c_str());
+
+					confirmed = ShowMsg(LOCALE_OPKG_TITLE, loc, CMsgBox::mbrCancel, CMsgBox::mbYes | CMsgBox::mbCancel) != CMsgBox::mbrCancel;
+
+					if (confirmed && !recommending.empty())
+					{
+						// a package that needs this one may have been installed while the question was open
+						loadBox->paint();
+						getRemovalDependents(pkg_name, required, recommending);
+						loadBox->hide();
+					}
+				}
+
+				if (!required.empty())
+				{
+					// opkg would refuse, so name the packages that need this one
+					std::string info = g_Locale->getText(LOCALE_OPKG_MESSAGEBOX_REMOVE_REQUIRED);
+					size_t max_size = info.size() + pkg_name.size() + required.size() + 1;
+					char loc[max_size];
+					snprintf(loc, max_size, info.c_str(), pkg_name.c_str(), required.c_str());
+
+					ShowMsg(LOCALE_OPKG_TITLE, loc, CMsgBox::mbrBack, CMsgBox::mbBack, NEUTRINO_ICON_INFO);
+				}
+				else if (confirmed)
 				{
 					if (parent)
 						parent->hide();
 
-					execCmd(pm_cmd[CMD_REMOVE] + pkg_name, CShellWindow::VERBOSE | CShellWindow::ACKNOWLEDGE_EVENT);
+					/* --autoremove takes along what the package alone needed,
+					   but only one step deep; the image's opkg-autoremove
+					   goes on until nothing unneeded is left. It runs whatever
+					   opkg's exit status: opkg ends with 255 after a complete
+					   removal when the package names one that is not installed,
+					   as a recommendation or an alternative. opkg takes a
+					   recommendation for a dependency and removes the package
+					   only when told to ignore it. */
+					std::string opts = recommending.empty() ? "" : "--force-depends ";
+					std::string cmd = pm_cmd[CMD_REMOVE] + opts + pkg_name;
+					if (access(OPKG_AUTOREMOVE, X_OK) == 0)
+						cmd += "; " OPKG_AUTOREMOVE;
+					execCmd(cmd, CShellWindow::VERBOSE | CShellWindow::ACKNOWLEDGE_EVENT | CShellWindow::ACKNOWLEDGE);
 				}
 			}
 
@@ -471,7 +524,7 @@ vector<string> COPKGManager::getPackagePatternList(opkg_pattern_list_t type)
 	ifstream in (list_file, ios::in);
 	if (!in)
 	{
-		dprintf(DEBUG_NORMAL,  "[COPKGManager] [%s - %d] can't open %s, %s\n", __func__, __LINE__, OPKG_BAD_PATTERN_LIST_FILE, strerror(errno));
+		dprintf(DEBUG_NORMAL,  "[COPKGManager] [%s - %d] can't open %s, %s\n", __func__, __LINE__, list_file.c_str(), strerror(errno));
 		return v_ret;
 	}
 	string line;
@@ -813,28 +866,33 @@ void COPKGManager::updateMenu()
 			it->second.forwarder->setDescription(it->second.hint);
 			it->second.forwarder->iconName_Info_right = NEUTRINO_ICON_MARKER_USER_BUSY;
 		}
-
-		// Here we fill the vector 'v_all_items' with all contents, which we created above.
-		std::vector<CMenuItem*> v_all_items;
-		v_all_items.reserve(v_intro_items.size() + v_upgradable.size() + v_installed.size() + v_not_installed.size()); // HINT: size of plugin vectors not relevant here
-
-		// At 1st we add intro items...
-		v_all_items.insert(v_all_items.end(), v_intro_items.begin(), v_intro_items.end());
-
-		// ... section upgradeable packages
-		v_all_items.insert(v_all_items.end(), v_upgradable.begin(), v_upgradable.end());
-
-		// ... section installed and available plugins
-		v_all_items.insert(v_all_items.end(), v_plugins_installed.begin(), v_plugins_installed.end());
-		v_all_items.insert(v_all_items.end(), v_plugins_not_installed.begin(), v_plugins_not_installed.end());
-
-		// ... all other installed and available packages
-		v_all_items.insert(v_all_items.end(), v_installed.begin(), v_installed.end());
-		v_all_items.insert(v_all_items.end(), v_not_installed.begin(), v_not_installed.end());
-
-		// Finally we move all forwarders to current menu widget
-		menu->getItems() = std::move(v_all_items);
 	}
+
+	/* Assembled once, after the loop: with no package to show (opkg could
+	   not read its feeds and the image itself is hidden) the loop never
+	   gets here, and the menu must still have its intro items, or the
+	   colour keys find no item to read a name from. */
+	std::vector<CMenuItem*> v_all_items;
+	v_all_items.reserve(v_intro_items.size() + v_upgradable.size()
+		+ v_plugins_installed.size() + v_plugins_not_installed.size()
+		+ v_installed.size() + v_not_installed.size());
+
+	// At 1st we add intro items...
+	v_all_items.insert(v_all_items.end(), v_intro_items.begin(), v_intro_items.end());
+
+	// ... section upgradeable packages
+	v_all_items.insert(v_all_items.end(), v_upgradable.begin(), v_upgradable.end());
+
+	// ... section installed and available plugins
+	v_all_items.insert(v_all_items.end(), v_plugins_installed.begin(), v_plugins_installed.end());
+	v_all_items.insert(v_all_items.end(), v_plugins_not_installed.begin(), v_plugins_not_installed.end());
+
+	// ... all other installed and available packages
+	v_all_items.insert(v_all_items.end(), v_installed.begin(), v_installed.end());
+	v_all_items.insert(v_all_items.end(), v_not_installed.begin(), v_not_installed.end());
+
+	// Finally we move all forwarders to current menu widget
+	menu->getItems() = std::move(v_all_items);
 
 	// add footer with some buttons
 	menu->addKey(CRCInput::RC_blue, this, "rc_blue");
@@ -861,6 +919,8 @@ int COPKGManager::initMenu()
 		updateMenu();
 		menu->setSelected(1); //back-item in wizard mode next-item
 	}
+	else
+		updateMenu(); // the package list was read again above
 
 	loadBox->hide();
 
@@ -940,6 +1000,13 @@ void COPKGManager::pullPkgData()
 {
 	dprintf(DEBUG_NORMAL, "[COPKGManager] [%s - %d] current package entries = [%zu]\n", __func__, __LINE__, pkg_map.size());
 
+	/* Start from what opkg tells now: a package removed meanwhile, e.g.
+	   with opkg on the console, must not stay in the list, and the
+	   pattern lists may have changed too. The menu items hold copies of
+	   names and versions, so nothing points into the old map. */
+	pkg_map.clear();
+	initPackagePatternLists();
+
 	// for better readability, we "mask" std::string::npos here
 	static const size_t npos = -1;
 
@@ -960,8 +1027,11 @@ void COPKGManager::pullPkgData()
 		if (line.empty())
 			continue;
 
+		/* a field starts the line: "Size: " is also in "Installed-Size: " */
+		auto field = [&line](const char *key) { return line.compare(0, strlen(key), key) == 0; };
+
 		// If the line begins with "Package: ", save the package name
-		if (line.find("Package:") != npos)
+		if (field("Package:"))
 		{
 			name = line.substr(9);
 			// Add a new package to the map
@@ -970,7 +1040,7 @@ void COPKGManager::pullPkgData()
 			pkg_map[name].upgradable = false;
 		}
 		// Add details to pkg_map
-		else if (line.find("Version: ") != npos)
+		else if (field("Version: "))
 		{
 			pkg_map[name].version = line.substr(9);
 			// Save version info for neutrino into file, for usage in other classes
@@ -981,39 +1051,40 @@ void COPKGManager::pullPkgData()
 				outfile.close();
 			}
 		}
-		else if (line.find("Description: ") != npos)
+		else if (field("Description: "))
 			pkg_map[name].desc = line.substr(13);
-		else if (line.find("Section: ") != npos)
+		else if (field("Section: "))
 			pkg_map[name].section = line.substr(9);
-		else if (line.find("Priority: ") != npos)
+		else if (field("Priority: "))
 			pkg_map[name].priority = line.substr(10);
-		else if (line.find("Recommends: ") != npos)
+		else if (field("Recommends: "))
 			pkg_map[name].recommends = line.substr(12);
-		else if (line.find("Status: ") != npos)
+		else if (field("Status: "))
 			pkg_map[name].status = line.substr(8);
-		else if (line.find("Architecture: ") != npos)
+		else if (field("Architecture: "))
 			pkg_map[name].architecture = line.substr(14);
-		else if (line.find("Maintainer: ") != npos)
+		else if (field("Maintainer: "))
 			pkg_map[name].maintainer = line.substr(12);
-		else if (line.find("MD5Sum: ") != npos)
-			pkg_map[name].md5sum = line.substr(9);
-		else if (line.find("Size: ") != npos)
+		else if (field("MD5Sum: "))
+			pkg_map[name].md5sum = line.substr(8);
+		else if (field("Size: "))
 			pkg_map[name].size = line.substr(6);
-		else if (line.find("Filename: ") != npos)
+		else if (field("Filename: "))
 			pkg_map[name].filename = line.substr(10);
-		else if (line.find("Source: ") != npos)
+		else if (field("Source: "))
 			pkg_map[name].source = line.substr(8);
-		else if (line.find("Homepage: ") != npos)
+		else if (field("Homepage: "))
 			pkg_map[name].homepage = line.substr(10);
-		else if (line.find("License: ") != npos)
+		else if (field("License: "))
 			pkg_map[name].license = line.substr(9);
-		else if (line.find("Installed-Size:") != npos || line.find("Installed-Time:") != npos)
+		else if (field("Installed-Size: "))
+			pkg_map[name].installed_size = line.substr(16);
+		/* only an installed package has an Installed-Time; a feed has
+		   the Installed-Size of each package, installed or not */
+		else if (field("Installed-Time: "))
 		{
 			pkg_map[name].installed = true;
-			if (line.find("Installed-Size: ") != npos)
-				pkg_map[name].installed_size = line.substr(16);
-			if (line.find("Installed-Time: ") != npos)
-				pkg_map[name].installed_time = line.substr(16);
+			pkg_map[name].installed_time = line.substr(16);
 		}
 
 	}
@@ -1154,8 +1225,12 @@ string COPKGManager::getPkgInfo(const string &pkg_name, const std::string &pkg_k
 			ret += "Checksum (md5): " + p.md5sum + '\n';
 
 	if (!p.size.empty())
-		if (pkg_key.empty() || pkg_key == "Installed-Size")
+		if (pkg_key.empty() || pkg_key == "Size")
 			ret += "Size: " + p.size + '\n';
+
+	if (!p.installed_size.empty())
+		if (pkg_key.empty() || pkg_key == "Installed-Size")
+			ret += "Installed-Size: " + p.installed_size + '\n';
 
 	if (!p.filename.empty())
 		if (pkg_key.empty() || pkg_key == "Filename")
@@ -1178,6 +1253,250 @@ string COPKGManager::getPkgInfo(const string &pkg_name, const std::string &pkg_k
 			ret += "\nNote: \n" + p.hint + '\n';
 
 	return ret;
+}
+
+// Returns the value of a field in a package record as 'opkg status' prints it, with its continuation lines.
+static string getControlField(const string &record, const string &field)
+{
+	const string key = field + ":";
+	string value;
+	bool found = false;
+	istringstream ss(record);
+	string line;
+
+	while (getline(ss, line))
+	{
+		if (!found)
+		{
+			if (line.compare(0, key.size(), key) == 0)
+			{
+				value = line.substr(key.size());
+				found = true;
+			}
+		}
+		else if (!line.empty() && (line[0] == ' ' || line[0] == '\t'))
+			value += line;
+		else
+			break;
+	}
+	return value;
+}
+
+// Adds the package names of a dependency list like "a (>= 1), b | c" to names.
+static void addPkgNames(const string &list, vector<string> &names)
+{
+	string name;
+	bool in_version = false;
+
+	for (size_t i = 0; i <= list.size(); i++)
+	{
+		const char c = i < list.size() ? list[i] : ',';
+		if (c == ',' || c == '|')
+		{
+			if (!name.empty())
+				names.push_back(name);
+			name.clear();
+			in_version = false;
+		}
+		else if (c == '(')
+			in_version = true;
+		else if (c == ')')
+			in_version = false;
+		else if (!in_version && !isspace((unsigned char)c))
+			name += c;
+	}
+}
+
+// Tells whether a list holds a name.
+static bool hasName(const vector<string> &list, const string &name)
+{
+	return find(list.begin(), list.end(), name) != list.end();
+}
+
+// Adds a name to a list that does not hold it yet.
+static void addName(vector<string> &list, const string &name)
+{
+	if (!hasName(list, name))
+		list.push_back(name);
+}
+
+// Returns a field of a package record without the blanks around its value.
+static string getRecordValue(const string &record, const string &field)
+{
+	string value = getControlField(record, field);
+	return trim(value);
+}
+
+// Returns the state of the package in a record, the last word of its status line.
+static string getRecordState(const string &record)
+{
+	const string status = getRecordValue(record, "Status");
+	return status.substr(status.rfind(' ') + 1);
+}
+
+// Splits the output of 'opkg status' into the records of the packages.
+static void splitRecords(const string &output, vector<string> &records)
+{
+	istringstream ss(output);
+	string line;
+
+	while (getline(ss, line))
+	{
+		if (line.compare(0, 8, "Package:") == 0)
+			records.push_back(string());
+		if (!records.empty())
+			records.back() += line + '\n';
+	}
+}
+
+// Runs a command and hands back all it wrote to its standard output. Returns its exit status, or -1 if it
+// did not run to its end or its output could not be read.
+static int readCommand(const string &cmd, string &output)
+{
+	output.clear();
+
+	pid_t pid = 0;
+	FILE *p = my_popen(pid, cmd.c_str(), "r");
+	if (!p)
+		return -1;
+
+	char *buf = NULL;
+	size_t n = 0;
+	while (::getline(&buf, &n, p) >= 0)
+		output += buf;
+	free(buf);
+	const bool read_error = ferror(p);
+	fclose(p);
+
+	int status = 0;
+	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || read_error)
+		return -1;
+	return WEXITSTATUS(status);
+}
+
+// Collects the packages opkg lists as dependents when it refuses to remove a package. Tells whether the
+// refusal is complete: it is about this package, and the sentence that closes the list has arrived.
+static bool getDependentsFromOutput(const string &output, const string &pkg_name, vector<string> &dependents)
+{
+	const string marker = "print_dependents_warning:";
+	const string head = "Package " + pkg_name + " is depended upon by packages:";
+	const string tail = "These might cease to work if package " + pkg_name + " is removed.";
+	bool listing = false;
+	bool complete = false;
+	istringstream ss(output);
+	string line;
+
+	while (getline(ss, line))
+	{
+		size_t pos = line.find(marker);
+		if (pos != string::npos)
+			line.erase(0, pos + marker.size());
+		line = trim(line);
+
+		if (line == head)
+			listing = true;
+		else if (listing && !line.empty())
+		{
+			// one name per line, then the closing sentence
+			if (line.find(' ') != string::npos)
+			{
+				complete = complete || line == tail;
+				listing = false;
+			}
+			else
+				addName(dependents, line);
+		}
+	}
+	return complete;
+}
+
+void COPKGManager::getRemovalDependents(const string &pkg_name, string &required, string &recommending)
+{
+	required.clear();
+	recommending.clear();
+
+	// The answers of opkg are read through a pipe: the lines arrive as opkg wrote them, and what the
+	// last command in the window left as output and error state of this object stays as it is.
+	string output;
+
+	// A dry run makes opkg name the installed packages it takes for dependents. Only a complete refusal
+	// counts, ended with the status opkg gives a failed command: after anything else opkg removes the
+	// package as it is or says itself why it does not.
+	vector<string> dependents;
+	const int refused = readCommand(pm_cmd[CMD_REMOVE] + "--noaction " + pkg_name + " 2>&1", output);
+	if (!getDependentsFromOutput(output, pkg_name, dependents) || refused != 255)
+		return;
+
+	// The records of all packages tell which of them need the package and which only recommend it. They
+	// include the packages opkg counts as dependents without naming them: unpacked, but not yet configured.
+	vector<string> records;
+	bool complete = readCommand(pm_cmd[CMD_STATUS], output) == 0;
+	splitRecords(output, records);
+
+	// a dependent may name the package by something it provides
+	vector<string> names;
+	names.push_back(pkg_name);
+
+	// The records can be relied on if each has a name and its status line, which follows the dependency
+	// fields, and the package itself has one record that says it is installed.
+	set<string> seen, ambiguous;
+	int own_records = 0;
+	for (size_t i = 0; i < records.size(); i++)
+	{
+		const string name = getRecordValue(records[i], "Package");
+		const string state = getRecordState(records[i]);
+		complete = complete && !name.empty() && !state.empty();
+		if (!seen.insert(name).second)
+			ambiguous.insert(name);
+		if (name == pkg_name)
+		{
+			own_records++;
+			complete = complete && state == "installed";
+			addPkgNames(getControlField(records[i], "Provides"), names);
+		}
+	}
+	complete = complete && own_records == 1;
+
+	vector<string> needing, recommenders;
+	for (size_t i = 0; complete && i < records.size(); i++)
+	{
+		// opkg counts a package as a dependent while it is installed or unpacked
+		const string name = getRecordValue(records[i], "Package");
+		const string state = getRecordState(records[i]);
+		if (name == pkg_name || (state != "installed" && state != "unpacked"))
+			continue;
+
+		vector<string> needed, recommended;
+		addPkgNames(getControlField(records[i], "Depends"), needed);
+		addPkgNames(getControlField(records[i], "Recommends"), recommended);
+		for (size_t n = 0; n < names.size(); n++)
+		{
+			if (hasName(needed, names[n]))
+				addName(needing, name);
+			if (hasName(recommended, names[n]))
+				addName(recommenders, name);
+		}
+	}
+
+	// first the dependents in the order opkg names them, then those it only counts
+	for (size_t i = 0; i < needing.size(); i++)
+		addName(dependents, needing[i]);
+	for (size_t i = 0; i < recommenders.size(); i++)
+		addName(dependents, recommenders[i]);
+
+	for (size_t i = 0; i < dependents.size(); i++)
+	{
+		// A dependent only recommends the package if its one record says so and does not say it needs the
+		// package. A dependent with several records counts as needing it, and so does one opkg names without
+		// such a record, as with a pre-dependency, which the records do not show. For the same reason a
+		// package that names this one under both Pre-Depends and Recommends passes as recommending it.
+		const bool recommends = hasName(recommenders, dependents[i]) && !hasName(needing, dependents[i])
+			&& ambiguous.find(dependents[i]) == ambiguous.end();
+		string &list = recommends ? recommending : required;
+		if (!list.empty())
+			list += ", ";
+		list += dependents[i];
+	}
 }
 
 int COPKGManager::execCmd(const char *cmdstr, int verbose_mode)
@@ -1342,7 +1661,7 @@ bool COPKGManager::installPackage(const string &pkg_name, string options, bool f
 			{
 				int msgRet = ShowMsg("Installation", "Unsatisfied deps while installation! Try to repeat to force dependencies!", CMsgBox::mbrCancel, CMsgBox::mbYes | CMsgBox::mbNo, NULL, 600, -1);
 				if (msgRet == CMsgBox::mbrYes)
-					return installPackage(pkg_name, "--force-depends");
+					return installPackage(pkg_name, options + " --force-depends");
 				break;
 			}
 			default:

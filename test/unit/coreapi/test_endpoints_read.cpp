@@ -50,6 +50,7 @@
 #include "coreapi/base/eventbus.h"
 #include "coreapi/netfs.h"
 #include "coreapi/base/schema.h"
+#include "coreapi/settings/choicesources.h"
 #include "coreapi/settings/settings.h"
 #include "coreapi/settings/settingsfield.h"
 #include "coreapi/settings/settingstable.h"
@@ -1615,7 +1616,8 @@ TEST_CASE("the schema names the heading of the box's menu a setting stands under
 			CHECK_FALSE(row.isMember("group"));
 		}
 	}
-	CHECK(cec == 4);
+	// mode, view on, standby, wake up, sleep and volume
+	CHECK(cec == 6);
 	CHECK(page);
 
 	/* The video section's headings and nobody else's, each one a row of the answer stands
@@ -3935,8 +3937,22 @@ TEST_CASE("the schema states a list several rows share once and names it from ea
 	CHECK(two["value_lists"].size() == 1);
 }
 
+namespace
+{
+/* The language table of the source tree, for as long as a case runs: the box's own
+   is installed with the image, and a machine running the tests has it only by chance.
+   Without one the three language rows carry no list, and the case below would be
+   about the machine rather than about the answer. */
+struct SourceLanguageTable
+{
+	SourceLanguageTable() { coreapi::useLanguageTable(COREAPI_LANGUAGE_TABLE); }
+	~SourceLanguageTable() { coreapi::useLanguageTable(std::string()); }
+};
+} // namespace
+
 TEST_CASE("the schema of the shipped rows states every shared list once, the languages among them", "[endpoints][named]")
 {
+	SourceLanguageTable table;
 	FakeSystemSource box;
 	InstalledSystemSource installed(&box);
 	FakeTunerSource tuner;

@@ -297,7 +297,7 @@ const Param kMessageParams[] = {
 	   reaches the code that would allocate for it. Written as that constant. */
 	HTTPD_BODY_REQUIRED_TEXT("text", "the words to put on the screen, at most 4096 bytes long and never empty",
 		(long) coreapi::osd::MAX_MESSAGE_BYTES),
-	HTTPD_BODY_FROM_SET("kind", "which of the 2 ways the box shows the message; see the values below",
+	HTTPD_BODY_FROM_CLOSED_SET("kind", "which of the 2 ways the box shows the message, a hint where it is left out; see the values below",
 		"hint,box",
 		"hint: a small box that goes away by itself after the box's own popup message timeout, or as soon as OK is pressed\n"
 		"box: a message box that stays on screen until it is dismissed with the back button"),
@@ -475,6 +475,11 @@ const Param kDisplayPictureParams[] = {
 	HTTPD_QUERY("at", ParamType::UInt, "any number, which this does not read: a capture is a moment, and 2 moments asked for under one address are one picture in a browser"),
 };
 
+const RouteRefusal kMessageRefusals[] = {
+	HTTPD_REFUSES(Conflict, MessageOnScreen,
+		"a message sent here is still on the screen; the next one comes once it is gone"),
+};
+
 const RouteRefusal kGetVolumeRefusals[] = {
 	HTTPD_REFUSES(Internal, MuteUnavailable,
 		"the mute state could not be read"),
@@ -519,6 +524,7 @@ const Endpoint kOsdEndpoints[] = {
 	  "byte, which is why it is bounded to 0 to 100 both here and once more before "
 	  "it is applied. Changing the volume does not turn mute off, so a muted box "
 	  "stays muted at the new level until `PUT /api/v1/osd/mute` is sent.\n\n"
+	  "**While a plugin runs:** the box may carry this out only once the plugin it started waits for a key or has ended.\n\n"
 	  "**Related:** `GET /api/v1/osd/volume`, `PUT /api/v1/osd/mute`.",
 	  HTTPD_PARAMS(kVolumeParams), NULL, &setVolume, false,
 	  Answers202, HTTPD_NO_REFUSALS },
@@ -528,19 +534,27 @@ const Endpoint kOsdEndpoints[] = {
 	  "sound back on restores the level it had before. `202` means the box has "
 	  "queued the change: watch for the `mute` event on `GET /api/v1/events`, or "
 	  "read `GET /api/v1/osd/volume` again.\n\n"
+	  "**While a plugin runs:** the box may carry this out only once the plugin it started waits for a key or has ended.\n\n"
 	  "**Related:** `GET /api/v1/osd/volume`.",
 	  HTTPD_PARAMS(kMuteParams), NULL, &setMuted, false,
 	  Answers202, HTTPD_NO_REFUSALS },
 	{ Method::Post, "/api/v1/osd/message", AuthLevel::Write,
-	  "asks the box to put words on the screen", "Shows `text` on the screen, as "
-	  "either a hint that goes away by itself or a message box that waits to be "
-	  "dismissed, depending on `kind`. `202` means the box has queued the message, "
-	  "not that it is on screen yet; nothing on this interface reports when it "
-	  "goes away.\n\n"
+	  "asks the box to put words on the screen", "Shows `text` on the screen as "
+	  "written, either as a hint that goes away by itself or as a message box that "
+	  "waits to be dismissed, depending on `kind`, under the box's own heading. One "
+	  "at a time: while a message sent here is still on the screen, the next one is "
+	  "refused rather than opened over it. `202` means the box has queued the "
+	  "message, not that it is on screen yet; nothing on this interface reports "
+	  "when it goes away.\n\n"
 	  "**Preconditions:** the box is not in standby and not showing an AV input; "
-	  "in either of those the message is silently dropped and never appears.",
+	  "in either of those the message is silently dropped and never appears.\n\n"
+	  "**Refusals:**\n"
+	  "- `409 message-on-screen`: a message sent here is still on the screen; send "
+	  "the next one once it is gone.\n\n"
+	  "**While a plugin runs:** the box may show it only once the plugin it started waits for a key or has "
+	  "ended.",
 	  HTTPD_PARAMS(kMessageParams), NULL, &showMessage, false,
-	  Answers202, HTTPD_NO_REFUSALS },
+	  Answers202, HTTPD_REFUSALS(kMessageRefusals) },
 	{ Method::Get, "/api/v1/osd/remote", AuthLevel::Read,
 	  "whether the box is ignoring its remote control", "Reads whether the box is "
 	  "currently locked against its own remote control, as `PUT /api/v1/osd/remote` "
@@ -554,6 +568,7 @@ const Endpoint kOsdEndpoints[] = {
 	  "box has queued the change: read `GET /api/v1/osd/remote` to see it take "
 	  "effect. This has no effect on `POST /api/v1/osd/remote/key`, which injects "
 	  "a key directly and does not go through the remote control receiver.\n\n"
+	  "**While a plugin runs:** the box may carry this out only once the plugin it started waits for a key or has ended.\n\n"
 	  "**Related:** `GET /api/v1/osd/remote`, `POST /api/v1/osd/remote/key`.",
 	  HTTPD_PARAMS(kRemoteParams), NULL, &setRemote, false,
 	  Answers202, HTTPD_NO_REFUSALS },
@@ -646,11 +661,14 @@ const ToolFlag kOsdTools[] = {
 	HTTPD_TOOL_AS(Method::Get, "/api/v1/osd/volume", "get_volume",
 		"How loud the box is, in percent, and whether the sound is off."),
 	HTTPD_TOOL_AS(Method::Put, "/api/v1/osd/volume", "set_volume",
-		"Sets the volume, in percent."),
+		"Sets the volume, in percent. While a plugin the box started runs, the box may set it only once the "
+		"plugin waits for a key or has ended."),
 	HTTPD_TOOL_AS(Method::Put, "/api/v1/osd/mute", "set_mute",
-		"Turns the sound off (on true) or back on (on false)."),
+		"Turns the sound off (on true) or back on (on false). While a plugin the box started runs, the box may "
+		"do it only once the plugin waits for a key or has ended."),
 	HTTPD_TOOL_AS(Method::Post, "/api/v1/osd/message", "show_message",
-		"Shows a message on the television: kind hint goes away by itself, box waits to be dismissed."),
+		"Shows a message on the television: kind hint goes away by itself, box waits to be dismissed. While a "
+		"plugin the box started runs, it may appear only once the plugin waits for a key or has ended."),
 };
 
 } // namespace

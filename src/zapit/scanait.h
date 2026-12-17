@@ -24,7 +24,7 @@
 #define __zapit_scan_ait_h__
 
 #include <OpenThreads/Thread>
-#include <hardware/dmx.h>
+#include <dmx_hal.h>
 
 #include <dvbsi++/application_information_section.h>
 #include <dvbsi++/application_name_descriptor.h>
@@ -46,6 +46,8 @@ class CAit : public OpenThreads::Thread
 		unsigned short pid;
 		bool running;
 		std::string name;
+		/* the service the AIT belongs to, for /tmp/ait.txt */
+		unsigned int onid, tsid, sid;
 		ApplicationInformationSectionList sections;
 		void clearSections();
 		void run();

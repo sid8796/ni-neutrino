@@ -34,6 +34,7 @@ typedef struct
 {
 	PyObject_HEAD
 	CPyCCPicture *d;
+	PyObject *parent;	/* the window, held while this lives */
 } PyCCPictureObject;
 
 static PyTypeObject *ccpicture_type = NULL;
@@ -69,7 +70,8 @@ PyObject *CPythonInstCCPicture::CCPictureNew(PyTypeObject *type, PyObject *args,
 		return NULL;
 	}
 
-	CComponentsForm *pw = pyLookupParentForm(kwds, "parent");
+	PyObject *parent_window = NULL;
+	CComponentsForm *pw = pyLookupParentForm(kwds, "parent", &parent_window);
 
 	long x = 10, y = 10, dx = 100, dy = 100;
 	std::string image_name = "";
@@ -115,10 +117,12 @@ PyObject *CPythonInstCCPicture::CCPictureNew(PyTypeObject *type, PyObject *args,
 	if (self == NULL)
 	{
 		PyErr_Clear();
+		Py_XDECREF(parent_window);
 		return NULL;
 	}
 
 	self->d = new CPyCCPicture(pars);
+	self->parent = parent_window;
 	return (PyObject *)self;
 }
 
@@ -137,6 +141,7 @@ void CPythonInstCCPicture::CCPictureDelete(PyObject *self)
 	PyCCPictureObject *o = (PyCCPictureObject *)self;
 	delete o->d;
 	o->d = NULL;
+	Py_CLEAR(o->parent);
 	Py_TYPE(self)->tp_free(self);
 }
 

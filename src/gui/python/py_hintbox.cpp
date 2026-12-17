@@ -28,6 +28,7 @@
 #include <neutrino.h>
 
 #include "pyinstance.h"
+#include <scriptapi/script_ui.h>
 
 typedef struct
 {
@@ -140,9 +141,13 @@ PyObject *CPythonInstHintbox::HintboxExec(PyObject *self, PyObject *args, PyObje
 	if (!PyArg_ParseTupleAndKeywords(args, kwds, "|i", (char **)kwlist, &timeout))
 		return NULL;
 
-	CPythonInstance::scriptUiOpen();
-	D->exec(timeout);
-	CPythonInstance::scriptUiClose();
+	{
+		/* the hint box reads the keys and keeps the interpreter */
+		CPyRemote remote;
+		ScriptUi::open();
+		D->exec(timeout);
+		ScriptUi::close();
+	}
 	Py_RETURN_NONE;
 }
 

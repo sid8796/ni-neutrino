@@ -206,6 +206,23 @@ const Param kOneParams[] = {
 const RouteRefusal kStartTimeshiftRefusals[] = {
 	HTTPD_REFUSES(Conflict, TimeshiftRunning,
 		"the box is already keeping a shift"),
+	HTTPD_REFUSES(Conflict, PluginRunning,
+		"a plugin the box started has not returned yet"),
+	HTTPD_REFUSES(Conflict, ModeUnavailable,
+		"the box has not finished starting"),
+	HTTPD_REFUSES(Conflict, BoxInStandby,
+		"the box is in standby"),
+	HTTPD_REFUSES(Conflict, PlaybackRunning,
+		"the movie player plays a recording, a file, a stream or the time shift"),
+	HTTPD_REFUSES(Conflict, NoRunningChannel,
+		"the audio player, the picture viewer, the UPnP browser or an AV input is on the screen"),
+};
+
+const RouteRefusal kStopTimeshiftRefusals[] = {
+	HTTPD_REFUSES(NotFound, NoTimeshift,
+		"the box is keeping no shift"),
+	HTTPD_REFUSES(Conflict, PluginRunning,
+		"a plugin the box started has not returned yet"),
 };
 
 const RouteRefusal kStopRecordingRefusals[] = {
@@ -723,6 +740,7 @@ const RouteRefusal kArchiveCoverRefusals[] = {
 
 const RouteRefusal kArchivePlayRefusals[] = {
 	HTTPD_REFUSES(NotFound, NoSuchRecording, "no recording has that id"),
+	HTTPD_REFUSES(Conflict, PluginRunning, "a plugin the box started has not returned yet"),
 	HTTPD_REFUSES(Conflict, PlaybackRunning, "something is playing in the movie player"),
 	HTTPD_REFUSES(Conflict, RecordingPlaying, "the box is playing back its timeshift"),
 	HTTPD_REFUSES(Conflict, ModeUnavailable, "the box has not finished starting"),
@@ -766,15 +784,32 @@ const Endpoint kRecordingEndpoints[] = {
 	{ Method::Post, "/api/v1/recordings/timeshift", AuthLevel::Write,
 	  "asks the box to begin shifting the channel it is showing",
 	  "Asks the box to start keeping a time shift of whatever channel it is "
-	  "currently showing. `202` means the command reached the loop that writes "
-	  "recordings, not that the shift has begun: watch `GET /api/v1/recordings` for "
-	  "a row with `timeshift` set to true to see it running.\n\n"
-	  "**Preconditions:** the box is not already keeping a shift.\n\n"
+	  "currently showing, as the timeshift key does. `202` means the command reached "
+	  "the loop that writes recordings, not that the shift has begun: the loop starts "
+	  "it once no menu or other screen is open over the picture. Watch "
+	  "`GET /api/v1/recordings` for a row with `timeshift` set to true to see it "
+	  "running.\n\n"
+	  "**Preconditions:** no plugin the box started is still running, and the box shows a channel or a web "
+	  "channel: it is not in "
+	  "standby, the movie player plays nothing, and no audio player, picture viewer, "
+	  "UPnP browser or AV input is on the screen. The box is not already keeping a "
+	  "shift.\n\n"
 	  "**Side effects:** a new recording of the current channel starts under the "
 	  "box's own tuner, listed like any other recording.\n\n"
 	  "**Refusals:**\n"
-	  "- `409 timeshift-running`: the box is already keeping a shift.\n\n"
-	  "**Related:** `GET /api/v1/recordings`, `DELETE /api/v1/recordings/timeshift`.",
+	  "- `409 timeshift-running`: the box is already keeping a shift.\n"
+	  "- `409 plugin-running`: a plugin the box started is still running; the box starts no shift while it "
+	  "runs. Ask the user to close it if it is on the screen, then try again.\n"
+	  "- `409 mode-unavailable`: the box is still starting and has not settled on a "
+	  "mode. Send again once it has.\n"
+	  "- `409 box-in-standby`: the box is in standby, where it shifts nothing.\n"
+	  "- `409 playback-running`: the movie player plays a recording, a file or a "
+	  "stream, or the box plays back its time shift.\n"
+	  "- `409 no-running-channel`: the audio player, the picture viewer, the UPnP "
+	  "browser or an AV input is on the screen, so the box shows no channel to "
+	  "shift.\n\n"
+	  "**Related:** `GET /api/v1/recordings`, `DELETE /api/v1/recordings/timeshift`, "
+	  "`GET /api/v1/playback`.",
 	  NULL, 0, NULL, &startTimeshift, false,
 	  Answers202, HTTPD_REFUSALS(kStartTimeshiftRefusals) },
 	{ Method::Delete, "/api/v1/recordings/timeshift", AuthLevel::Write,
@@ -785,9 +820,14 @@ const Endpoint kRecordingEndpoints[] = {
 	  "ended: watch `GET /api/v1/recordings` for the row to disappear.\n\n"
 	  "**Side effects:** the file the shift was writing stops growing and is no "
 	  "longer listed under `GET /api/v1/recordings`.\n\n"
+	  "**Refusals:**\n"
+	  "- `404 no-timeshift`: the box is keeping no shift, also when it has ended "
+	  "already.\n"
+	  "- `409 plugin-running`: a plugin the box started is still running; the box ends no shift while it "
+	  "runs. Ask the user to close it if it is on the screen, then try again.\n\n"
 	  "**Related:** `POST /api/v1/recordings/timeshift`, `GET /api/v1/recordings`.",
 	  NULL, 0, NULL, &stopTimeshift, false,
-	  Answers202, HTTPD_NO_REFUSALS },
+	  Answers202, HTTPD_REFUSALS(kStopTimeshiftRefusals) },
 	{ Method::Delete, "/api/v1/recordings/{id}", AuthLevel::Write,
 	  "asks the box to end one recording",
 	  "Asks the box to stop the recording named by `id`, which is the same number "
@@ -800,6 +840,7 @@ const Endpoint kRecordingEndpoints[] = {
 	  "- `404 no-such-recording`: the box is recording nothing under that id; this "
 	  "also covers asking twice, since the id does not come back once the recording "
 	  "has ended.\n\n"
+	  "**While a plugin runs:** the box may end the recording only once the plugin it started waits for a key or has ended.\n\n"
 	  "**Related:** `GET /api/v1/recordings`, `DELETE /api/v1/recordings/timeshift`.",
 	  HTTPD_PARAMS(kOneParams), NULL, &stopRecording, false,
 	  Answers202, HTTPD_REFUSALS(kStopRecordingRefusals) },
@@ -852,18 +893,21 @@ const Endpoint kRecordingEndpoints[] = {
 	  HTTPD_PARAMS(kArchiveOneParams), NULL, &archivedCover, false,
 	  Answers200, HTTPD_REFUSALS(kArchiveCoverRefusals) },
 	{ Method::Post, "/api/v1/recordings/archive/{id}/play", AuthLevel::Write,
-	  "asks the box to play one finished recording on the television; refused with playback-running while "
-	  "the movie player plays a file unless stop_playback is set, and with box-in-standby in standby unless "
-	  "wake is set",
+	  "asks the box to play one finished recording on the television; refused with plugin-running while a "
+	  "plugin runs, with playback-running while the movie player plays a file unless stop_playback is set, "
+	  "and with box-in-standby in standby unless wake is set",
 	  "Hands one finished recording to the box's movie player, which plays it on the television in place of "
 	  "live television and returns to it when the recording ends or the viewer stops it; with the player set "
 	  "to repeat, it plays until the viewer stops it. `202` means the "
 	  "request reached the box's loop, not that the picture has changed; this route never waits for the "
 	  "player.\n\n"
-	  "**Preconditions:** the box is not in standby, or `wake` is `true`. The movie player plays no file, or "
+	  "**Preconditions:** no plugin the box started is still running. The box is not in standby, or `wake` is "
+	  "`true`. The movie player plays no file, or "
 	  "`stop_playback` is `true`. The box is not playing back its timeshift.\n\n"
 	  "**Refusals:**\n"
 	  "- `404 no-such-recording`: no recording has that `id`.\n"
+	  "- `409 plugin-running`: a plugin the box started is still running, whatever `stop_playback` and "
+	  "`wake` say. Ask the user to close it if it is on the screen, then try again.\n"
 	  "- `409 playback-running`: the movie player is playing a file, this recording or any other, and "
 	  "`stop_playback` was not `true`. Send again with `stop_playback: true` to end that playback and play "
 	  "this recording.\n"
@@ -932,7 +976,8 @@ const ToolFlag kRecordingTools[] = {
 	HTTPD_TOOL_AS(Method::Delete, "/api/v1/recordings/timeshift", "timeshift_stop",
 		"Ends the time shift the box keeps of the channel it is showing."),
 	HTTPD_TOOL_AS(Method::Delete, "/api/v1/recordings/{id}", "stop_recording",
-		"Ends one recording that is running, by the id list_recordings gives it."),
+		"Ends one recording that is running, by the id list_recordings gives it. While a plugin the box started "
+		"runs, the box may end it only once the plugin waits for a key or has ended."),
 	HTTPD_TOOL_AS(Method::Get, "/api/v1/recordings/archive", "list_archive",
 		"Finished recordings in the media library, the directories the box's movie browser looks in, "
 		"newest first, 15 to a page: id, title, channel, start, length, size and the source directory. "
@@ -949,7 +994,8 @@ const ToolFlag kRecordingTools[] = {
 		"Plays one finished recording on the television, by the id list_archive gives it. The box leaves live "
 		"television for it and returns when it ends or the viewer stops it; if the player repeats, only "
 		"stopping ends it. A file already playing refuses with playback-running unless stop_playback is true; "
-		"a box in standby refuses with box-in-standby unless wake is true."),
+		"a box in standby refuses with box-in-standby unless wake is true. A plugin the box started and still running "
+		"refuses with plugin-running whatever the flags say."),
 	HTTPD_TOOL_AS(Method::Delete, "/api/v1/recordings/archive/{id}", "delete_recording",
 		"Deletes one finished recording from the media library for good, with its guide text and cover, by "
 		"the id list_archive gives it. Ask the user before calling this. A recording still being written or "

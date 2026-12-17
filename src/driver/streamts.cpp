@@ -37,6 +37,7 @@
 #include <netinet/ip.h>
 #include <netdb.h>
 #include <poll.h>
+#include <errno.h>
 #include <syscall.h>
 
 #include <global.h>
@@ -49,13 +50,14 @@
 
 #include <string.h>
 
-#include <hardware/dmx.h>
+#include <dmx_hal.h>
 #include <zapit/capmt.h>
 #include <zapit/getservices.h>
 #include <zapit/zapit.h>
 #include <zapit/pat.h>
 #include <driver/streamts.h>
 #include <driver/record.h>
+#include <driver/streamformat.h>
 #ifdef HAVE_SOFTCSA
 #include <driver/softcsa/softcsa_config.h>
 #include <driver/softcsa/softcsa_manager.h>
@@ -64,9 +66,10 @@
 #include <system/set_threadname.h>
 #include <gui/movieplayer.h>
 #include <cs_api.h>
-/* libstb-hal only; coolstream builds keep the historic block below.
+/* Not on a coolstream, whose libstb-hal has no stream input core; it keeps
+ * the historic block below.
  * Same gating as version_hal.h in gui/imageinfo.cpp. */
-#if HAVE_LIBSTB_HAL
+#if !HAVE_CST_HARDWARE
 #include <streaminput_ffmpeg.h>
 #endif
 
@@ -79,6 +82,8 @@
 #define TS_SIZE 188
 #define DMX_BUFFER_SIZE (2048*TS_SIZE)
 #define IN_SIZE (250*TS_SIZE)
+/* longest wait for a single client to take more data, see Send() */
+#define SEND_WAIT_MS 500
 
 CStreamInstance::CStreamInstance(int clientfd, t_channel_id chid, stream_pids_t &_pids)
 {
@@ -145,30 +150,48 @@ bool CStreamInstance::Send(ssize_t r, unsigned char *_buf)
 	cfds = fds;
 	mutex.unlock();
 
-	/* Always non-blocking: a single slow VLC consumer blocking send() stalls
-	 * the demux reader, the kernel ring buffer overflows, VLC disconnects on
-	 * its own inactivity timeout. The retry loop below tolerates transient
-	 * EAGAIN; sustained back-pressure will lose bytes, not wedge the reader. */
+	/* Non-blocking, so that a client that stops reading cannot hold up the
+	 * demux reader for good. A single client that is only slower for a
+	 * moment, such as xupnpd passing the stream on, is waited for, up to
+	 * SEND_WAIT_MS without progress. Without the wait the rest of a buffer
+	 * was dropped whenever the socket was full, which cut TS packets apart
+	 * on every burst, and the client got a broken stream. With several
+	 * clients there is no wait, so that one slow client cannot slow down
+	 * the others. */
 	int flags = MSG_DONTWAIT;
 #ifdef MSG_NOSIGNAL
 	flags |= MSG_NOSIGNAL;
 #endif
 
+	const int wait_ms = (cfds.size() == 1) ? SEND_WAIT_MS : 0;
+
 	for (stream_fds_t::iterator it = cfds.begin(); it != cfds.end(); ++it)
 	{
-		int i = 10;
 		const unsigned char *b = _buf ? _buf : buf;
 		ssize_t count = r;
 
-		do
+		while (count > 0)
 		{
-			int ret = send(*it, b, count, flags);
+			ssize_t ret = send(*it, b, count, flags);
 			if (ret > 0)
 			{
 				b += ret;
 				count -= ret;
+				continue;
 			}
-		} while ((count > 0) && (i-- > 0));
+			if (ret < 0 && errno == EINTR)
+				continue;
+			if (ret < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && wait_ms)
+			{
+				struct pollfd pfd;
+				pfd.fd = *it;
+				pfd.events = POLLOUT;
+				pfd.revents = 0;
+				if (poll(&pfd, 1, wait_ms) > 0 && (pfd.revents & POLLOUT))
+					continue;
+			}
+			break;
+		}
 
 		if (count)
 			printf("CStreamInstance::%s: send error, fd %d: (%zd from %zd)\n", __FUNCTION__, *it, r - count, r);
@@ -597,7 +620,16 @@ bool CStreamManager::Parse(int fd, stream_pids_t &pids, t_channel_id &chid, CFro
 		return false;
 	}
 
-	PreparePids(channel, pids, is_e2);
+	{
+		// zapit deletes a channel's audio tracks under the channel lock
+		// when it zaps away from it: the lookup and the copy of the pids
+		// hold that lock, and take no other inside it
+		CServiceManager::ChannelGuard guard;
+		channel = CServiceManager::getInstance()->FindChannel(chid);
+		if (!channel)
+			return false;
+		PreparePids(channel, pids, is_e2);
+	}
 
 	return !pids.empty();
 }
@@ -682,6 +714,13 @@ bool CStreamManager::AddClient(int connfd)
 	if (!parsed)
 		return false;
 
+	/* Room for ten reads in each client's socket, for one that joins a
+	   running stream as for the one that starts it, asked for before the
+	   reader can send to it: the reader does not wait for a client. */
+	int sendsize = 10*IN_SIZE;
+	unsigned int m = sizeof(sendsize);
+	setsockopt(connfd, SOL_SOCKET, SO_SNDBUF, (void *)&sendsize, m);
+
 	streammap_iterator_t it = streams.find(channel_id);
 	if (it != streams.end()) {
 		it->second->AddClient(connfd);
@@ -695,9 +734,6 @@ bool CStreamManager::AddClient(int connfd)
 			stream->is_e2_stream = is_e2;
 		}
 
-		int sendsize = 10*IN_SIZE;
-		unsigned int m = sizeof(sendsize);
-		setsockopt(connfd, SOL_SOCKET, SO_SNDBUF, (void *)&sendsize, m);
 		if (stream->Open() && stream->Start())
 			streams.insert(streammap_pair_t(channel_id, stream));
 		else
@@ -706,9 +742,10 @@ bool CStreamManager::AddClient(int connfd)
 	return true;
 }
 
-void CStreamManager::RemoveClient(int fd)
+bool CStreamManager::RemoveClient(int fd)
 {
 	CStreamInstance *stream_to_stop = NULL;
+	bool idle = false;
 	{
 		OpenThreads::ScopedLock<OpenThreads::Mutex> m_lock(mutex);
 		for (streammap_iterator_t it = streams.begin(); it != streams.end(); ++it) {
@@ -718,6 +755,7 @@ void CStreamManager::RemoveClient(int fd)
 				if (stream->GetFdCount() == 0) {
 					stream_to_stop = stream;
 					streams.erase(stream->GetChannelId());
+					idle = streams.empty();
 				}
 				break;
 			}
@@ -727,6 +765,7 @@ void CStreamManager::RemoveClient(int fd)
 		stream_to_stop->Stop();
 		delete stream_to_stop;
 	}
+	return idle;
 }
 
 void CStreamManager::run()
@@ -797,8 +836,11 @@ void CStreamManager::run()
 				} else {
 					if (pfd[i].revents & (POLLHUP | POLLRDHUP)) {
 						printf("CStreamManager::run(): POLLHUP, fd %d\n", pfd[i].fd);
-						RemoveClient(pfd[i].fd);
-						if (streams.empty()) {
+						/* Announced once, by the hang-up that ended the
+						   last stream: a stale entry of a stream stopped
+						   meanwhile, for a recording or by another
+						   hang-up, ends nothing. */
+						if (RemoveClient(pfd[i].fd)) {
 							poll_timeout = 2000;
 							g_RCInput->postMsg(NeutrinoMessages::EVT_STREAM_STOP, 0);
 						}
@@ -1035,11 +1077,8 @@ bool CStreamStream::Open()
 	printf("%s: Open input [%s]....\n", __FUNCTION__, url.c_str());
 
 	AVDictionary *options = NULL;
-#if HAVE_LIBSTB_HAL
-	if (streaminput_apply_policy(url.c_str(), headers.c_str(), STREAM_PROFILE_RECORD, &options) < 0)
-		printf("%s: input policy incomplete, opening with what could be set\n", __FUNCTION__);
-#else
-	/* No libstb-hal, no shared core: the historic block, value for value. */
+#if HAVE_CST_HARDWARE
+	/* A coolstream has no shared core: the historic block, value for value. */
 	if (!headers.empty())
 		av_dict_set(&options, "headers", headers.c_str(), 0);
 
@@ -1048,6 +1087,9 @@ bool CStreamStream::Open()
 		av_dict_set(&options, "timeout", "20000000", 0); //20sec
 		av_dict_set(&options, "reconnect", "1", 0);
 	}
+#else
+	if (streaminput_apply_policy(url.c_str(), headers.c_str(), STREAM_PROFILE_RECORD, &options) < 0)
+		printf("%s: input policy incomplete, opening with what could be set\n", __FUNCTION__);
 #endif
 
 	if (avformat_open_input(&ifcx, url.c_str(), NULL, &options) != 0) {
@@ -1067,11 +1109,7 @@ bool CStreamStream::Open()
 #else
 	const char *hls = "hls";
 #endif
-	if (!strstr(ifcx->iformat->name, hls) &&
-			!strstr(ifcx->iformat->name, "mpegts") &&
-			!strstr(ifcx->iformat->name, "matroska") &&
-			!strstr(ifcx->iformat->name, "avi") &&
-			!strstr(ifcx->iformat->name, "mp4")) {
+	if (!streamInputSupported(ifcx->iformat->name, hls)) {
 		printf("%s: not supported format [%s]!\n", __FUNCTION__, ifcx->iformat->name);
 		avformat_close_input(&ifcx);
 		return false;

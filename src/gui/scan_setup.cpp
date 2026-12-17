@@ -154,7 +154,7 @@ const CMenuOptionChooser::keyval SATSETUP_SCANTP_FEC[] =
 	{ FEC_4_5, LOCALE_EXTRA_FEC_4_5         },
 	{ FEC_8_9, LOCALE_EXTRA_FEC_8_9         },
 	{ FEC_9_10, LOCALE_EXTRA_FEC_9_10       },
-#if !HAVE_CST_HARDWARE && !HAVE_MIPS_HARDWARE
+#if HAVE_ARM_HARDWARE || HAVE_GENERIC_HARDWARE
 	// S2X
 	{ FEC_13_45, LOCALE_EXTRA_FEC_13_45     },
 	{ FEC_9_20, LOCALE_EXTRA_FEC_9_20       },
@@ -778,7 +778,7 @@ int CScanSetup::showScanMenu()
 		// The setting decides what goes into the files, so a setting that was
 		// taken while the files were not rewritten is a setting that did not
 		// take.
-		if (!g_Zapit->saveBouquets())
+		if (!CNeutrinoApp::getInstance()->saveBouquetsWhenFree())
 		{
 			DisplayErrorMessage(g_Locale->getText(LOCALE_BOUQUETEDITOR_SAVEFAILED));
 			printf("[scan_setup] saving the bouquet files failed\n");

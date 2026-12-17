@@ -20,10 +20,14 @@
 
 #include "recordings.h"
 
+#include "coreapi/archive.h"
 #include "coreapi/base/deps.h"
 #include "coreapi/base/errors.h"
+#include "coreapi/plugins.h"
 
 #include <utility>
+
+#include <neutrinoMessages.h>
 
 #include <sys/stat.h>
 
@@ -42,6 +46,14 @@ Failure listUnreadable(Status s)
 {
 	return fail(s, ErrorCode::RecordingListUnavailable,
 		    "what the box is recording could not be read");
+}
+
+// The modes the main loop starts a shift in, as the timeshift key does: a channel or a
+// web channel on the screen.
+bool showsProgramme(int m)
+{
+	return m == NeutrinoModes::mode_tv || m == NeutrinoModes::mode_radio ||
+	       m == NeutrinoModes::mode_webtv || m == NeutrinoModes::mode_webradio;
 }
 
 /* Left unstated rather than guessed at when the file cannot be measured, because
@@ -144,6 +156,28 @@ Result<void> startTimeshift()
 	if (anyTimeshift(all))
 		return fail(Status::Conflict, ErrorCode::TimeshiftRunning,
 			    "the box is already keeping a shift");
+	Result<void> screen = plugins::screenFree();
+	if (!screen.ok())
+		return screen;
+
+	/* Refused where the loop would start nothing, rather than accepted and dropped
+	   there, or noted and started long after, once a player has ended. */
+	int m = 0;
+	s = channelSource().currentMode(m);
+	if (s == Status::NotFound)
+		return fail(Status::Conflict, ErrorCode::ModeUnavailable,
+			    "the box has not finished starting");
+	if (s != Status::Ok)
+		return fail(s, ErrorCode::ModeUnavailable, "the box mode could not be read");
+	if (m == NeutrinoModes::mode_standby)
+		return fail(Status::Conflict, ErrorCode::BoxInStandby, "the box is in standby");
+	Result<void> idle = archive::playerIdle();
+	if (!idle.ok())
+		return idle;
+	if (!showsProgramme(m))
+		return fail(Status::Conflict, ErrorCode::NoRunningChannel,
+			    "the box shows no channel to shift: the audio player, the picture viewer, "
+			    "the UPnP browser or an AV input is on the screen");
 
 	return postEvent(BoxEvent::StartTimeshift);
 }
@@ -157,6 +191,9 @@ Result<void> stopTimeshift()
 	if (!anyTimeshift(all))
 		return fail(Status::NotFound, ErrorCode::NoTimeshift,
 			    "the box is keeping no shift");
+	Result<void> screen = plugins::screenFree();
+	if (!screen.ok())
+		return screen;
 
 	return postEvent(BoxEvent::StopTimeshift);
 }

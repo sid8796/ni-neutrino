@@ -54,13 +54,12 @@ done
 tmp=`mktemp -d`
 trap 'rm -rf "$tmp"' EXIT
 
-# nhttpd is the removed server's source and is built by nothing.
 if [ "$#" -gt 0 ]; then
 	ANCHORED=0
 	for f in "$@"; do echo "$f"; done > "$tmp/files"
 else
 	ANCHORED=1
-	find "$SRC/src" \( -name '*.cpp' -o -name '*.h' \) -not -path "$SRC/src/nhttpd/*" | LC_ALL=C sort > "$tmp/files"
+	find "$SRC/src" \( -name '*.cpp' -o -name '*.h' \) | LC_ALL=C sort > "$tmp/files"
 fi
 
 : > "$tmp/found"
@@ -151,6 +150,6 @@ if [ "$ANCHORED" -eq 1 ]; then
 	done
 fi
 
-echo "changes of the settings lists, held under the guard   $guarded"
-echo "reads of them, copied or on the writer's own thread        $reads"
+printf '%-52s %s\n' "changes of the settings lists, held under the guard" "$guarded"
+printf '%-52s %s\n' "reads of them, copied or on the writer's own thread" "$reads"
 exit 0

@@ -141,7 +141,13 @@ int CMovieBrowser::paint(void)
 	m_pcFilter = new CListFrame(&m_FilterLines, g_Font[SNeutrinoSettings::FONT_TYPE_MOVIEBROWSER_INFO], CListFrame::SCROLL | CListFrame::TITLE,
 			&m_cBoxFrameFilter, g_Locale->getText(LOCALE_MOVIEBROWSER_HEAD_FILTER),
 			g_Font[SNeutrinoSettings::FONT_TYPE_MOVIEBROWSER_HEAD]);
-	m_pcInfo1 = new CTextBox(" ", g_Font[SNeutrinoSettings::FONT_TYPE_MOVIEBROWSER_INFO], CTextBox::TOP | CTextBox::SCROLL, &m_cBoxFrameInfo1);
+	// inside the frame updateInfoSelection() paints, so it is never painted over
+	CBox boxInfo1Text = m_cBoxFrameInfo1;
+	boxInfo1Text.iX += MB_INFO1_FRAME_THICKNESS;
+	boxInfo1Text.iY += MB_INFO1_FRAME_THICKNESS;
+	boxInfo1Text.iWidth -= 2*MB_INFO1_FRAME_THICKNESS;
+	boxInfo1Text.iHeight -= 2*MB_INFO1_FRAME_THICKNESS;
+	m_pcInfo1 = new CTextBox(" ", g_Font[SNeutrinoSettings::FONT_TYPE_MOVIEBROWSER_INFO], CTextBox::TOP | CTextBox::SCROLL, &boxInfo1Text);
 	m_pcInfo2 = new CTextBox(" ", g_Font[SNeutrinoSettings::FONT_TYPE_MOVIEBROWSER_INFO], CTextBox::TOP | CTextBox::SCROLL, &m_cBoxFrameInfo2);
 
 
@@ -170,7 +176,8 @@ int CMovieBrowser::paint(void)
 
 	m_pcInfo1->setBackGroundColor(COL_MENUCONTENTDARK_PLUS_0);
 	m_pcInfo1->setTextColor(COL_MENUCONTENTDARK_TEXT);
-	m_pcInfo1->setBackGroundRadius(RADIUS_LARGE);
+	// the inner edge of the frame's rounding
+	m_pcInfo1->setBackGroundRadius(std::max(RADIUS_LARGE - MB_INFO1_FRAME_THICKNESS, 0));
 	//m_pcInfo1->setTextBorderWidth(OFFSET_INNER_MID, OFFSET_INNER_SMALL);
 	m_pcInfo2->setTextBorderWidth(OFFSET_INNER_MID, OFFSET_INNER_SMALL);
 
@@ -296,14 +303,18 @@ void CMovieBrowser::refreshChannelLogo(void)
 {
 	dprintf(DEBUG_DEBUG, "[mb]->%s:%d\n", __func__, __LINE__);
 
-	// set channel logo
-	if (g_settings.channellist_show_channellogo)
-	{
-		m_header->setChannelLogo(m_movieSelectionHandler->epgId >> 16, m_movieSelectionHandler->channelName, (cc_logo_alignment_t)g_settings.channellist_show_channellogo);
-	}
-
+	/* The header (title, logo, HDD bar) follows a change of channel only:
+	   setting the logo rebuilds all header items, and refreshTitle() paints
+	   them. hide() clears the values along with the header, so a header made
+	   anew gets its logo. */
 	if (old_EpgId != m_movieSelectionHandler->epgId >> 16 || old_ChannelName != m_movieSelectionHandler->channelName)
 	{
+		old_EpgId = m_movieSelectionHandler->epgId >> 16;
+		old_ChannelName = m_movieSelectionHandler->channelName;
+
+		if (g_settings.channellist_show_channellogo)
+			m_header->setChannelLogo(m_movieSelectionHandler->epgId >> 16, m_movieSelectionHandler->channelName, (cc_logo_alignment_t)g_settings.channellist_show_channellogo);
+
 		refreshTitle();
 	}
 }
@@ -421,8 +432,14 @@ void CMovieBrowser::refreshMovieInfo(void)
 {
 	dprintf(DEBUG_DEBUG, "[mb]->%s m_vMovieInfo.size %d\n", __func__, (int)m_vMovieInfo.size());
 
-	// clear m_pcInfo1 text before new init
-	m_pcInfo1->clear();
+	// scrolling on: stop before anything is painted, so the info pane is
+	// either the old movie's whole or the new one's (but for the cover)
+	if (infoInterrupted())
+		return;
+
+	// whatever was left for later is shown now
+	m_infoPending = false;
+	m_infoPendingEnd = 0;
 
 	// clear m_pcInfo2 text, reset position and dimensions before new init
 	m_pcInfo2->movePosition(m_cBoxFrameInfo2.iX, m_cBoxFrameInfo2.iY);
@@ -436,7 +453,10 @@ void CMovieBrowser::refreshMovieInfo(void)
 		m_pcInfo1->setTextFont(g_Font[SNeutrinoSettings::FONT_TYPE_MOVIEBROWSER_INFO]);
 
 	if (m_vMovieInfo.empty() || m_movieSelectionHandler == NULL)
+	{
+		m_pcInfo1->clear();
 		return;
+	}
 
 	refreshChannelLogo();
 
@@ -469,9 +489,27 @@ void CMovieBrowser::refreshMovieInfo(void)
 	{
 		pcInfo1_content  = m_movieSelectionHandler->epgInfo2;
 	}
-	m_pcInfo1->setText(&pcInfo1_content, m_cBoxFrameInfo1.iWidth - cover_x_offset);
+	// The text box keeps the page it was paged to as long as the new text
+	// has that many; the next movie starts on its first one. clear() takes
+	// the box back there, at the price of a second paint, so only after
+	// paging. A hidden box (filter view) ignores clear(), so the flag waits
+	// until the box is shown again.
+	if (m_info1Paged && m_pcInfo1->isPainted())
+	{
+		m_pcInfo1->clear();
+		m_info1Paged = false;
+	}
+	// an empty text is taken for no change and leaves the old one standing
+	if (pcInfo1_content.empty())
+		pcInfo1_content = " ";
+	// painted once, over the old text and cover, even if the text is the same
+	m_pcInfo1->setText(&pcInfo1_content, m_cBoxFrameInfo1.iWidth - 2*MB_INFO1_FRAME_THICKNESS - cover_x_offset, true);
 
 	updateInfoSelection();
+
+	// scrolling on: stop before the cover is decoded and painted
+	if (infoInterrupted())
+		return;
 
 	refreshMovieCover();
 

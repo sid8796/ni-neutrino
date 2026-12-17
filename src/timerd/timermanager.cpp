@@ -43,6 +43,7 @@
 #include "debug.h"
 #include "timermanager.h"
 #include "timerwake.h"
+#include "timerepg.h"
 #include <system/set_threadname.h>
 
 #include <driver/display.h>
@@ -329,6 +330,9 @@ bool CTimerManager::stopEvent(int peventID)
 		if( (events[peventID]->eventState == CTimerd::TIMERSTATE_ISRUNNING) && (events[peventID]->stopTime > 0) )
 			events[peventID]->stopEvent();	// if event is running an has stopTime
 		events[peventID]->eventState = CTimerd::TIMERSTATE_HASFINISHED;		// set the state to finished
+		/* Saved with the next sweep, or by shutdown() where the program ends
+		   before one: the file would keep the timer running otherwise. */
+		m_saveEvents = true;
 		res = true;															// so timerthread will do the rest for us
 	}
 	else
@@ -1405,8 +1409,10 @@ void CTimerEvent_Record::getEpgId()
 	//TODO: Record/Zapto getEpgId code almost identical !
 	CChannelEventList evtlist;
 	CEitManager::getInstance()->getEventsServiceKey(eventInfo.channel_id, evtlist);
-	// we check for a time in the middle of the recording
-	time_t check_time=alarmTime/2 + stopTime/2;
+	int pre = 0, post = 0;
+	CTimerManager::getInstance()->getRecordingSafety(pre, post);
+	// the middle of the time asked for, the margins left out
+	time_t check_time = timerepg::checkTime(alarmTime, stopTime, recordingSafety, pre, post);
 	for ( CChannelEventList::iterator e= evtlist.begin(); e != evtlist.end(); ++e )
 	{
 		if ( e->startTime <= check_time && (e->startTime + (int)e->duration) >= check_time)
@@ -1459,7 +1465,7 @@ bool CTimerEvent_Record::adjustToCurrentEPG()
 	}
 
 	// we check for a time in the middle of the recording without considering pre and post
-	time_t check_time=_alarmTime/2 + _stopTime/2;
+	time_t check_time = timerepg::checkTime(alarmTime, stopTime, recordingSafety, pre, post);
 	for ( CChannelEventList::iterator e= evtlist.begin(); e != evtlist.end(); ++e )
 	{
 		if ( e->startTime <= check_time && (e->startTime + (int)e->duration) >= check_time)
@@ -1637,7 +1643,8 @@ CTimerEvent(CTimerd::TIMER_REMIND, config, iId)
 	std::stringstream ostr;
 	ostr << iId;
 	std::string id=ostr.str();
-	strcpy(message, config->getString("MESSAGE_"+id).c_str());
+	memset(message, 0, sizeof(message));
+	strncpy(message, config->getString("MESSAGE_"+id).c_str(), sizeof(message)-1);
 	dprintf("read MESSAGE_%s %s (%p)\n",id.c_str(),message,message);
 }
 //------------------------------------------------------------
@@ -1680,7 +1687,8 @@ CTimerEvent(CTimerd::TIMER_EXEC_PLUGIN, config, iId)
 	std::stringstream ostr;
 	ostr << iId;
 	std::string id=ostr.str();
-	strcpy(name, config->getString("NAME_"+id).c_str());
+	memset(name, 0, sizeof(name));
+	strncpy(name, config->getString("NAME_"+id).c_str(), sizeof(name)-1);
 	dprintf("read NAME_%s %s (%p)\n",id.c_str(),name,name);
 }
 //------------------------------------------------------------

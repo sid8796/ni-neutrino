@@ -59,15 +59,25 @@ class CBEBouquetWidget : public CBEGlobals, public CMenuTarget, public CListHelp
 
 		unsigned int liststart;
 
+		/* what the hide and the lock key read on the screen */
+		neutrino_locale_t foot_hide;
+		neutrino_locale_t foot_lock;
+
 		int iconoffset;
 
 		bool bouquetsChanged;
+		/* The daemon did not confirm the save or discard: the hold is kept past
+		   exec, and this says what is said once it has confirmed
+		   (CNeutrinoApp::SETTLED_PUBLISH, SETTLED_REBUILD); zero when it has. */
+		unsigned unsettled;
 
 		void paintHead();
 
 		void paintItem(int pos);
 		void paintItems();
-		void paintFoot();
+		/* changed_only: painted only when the hide or the lock key reads
+		   differently than on the screen */
+		void paintFoot(bool changed_only = false);
 
 		void updateSelection(unsigned int newpos);
 
@@ -81,8 +91,13 @@ class CBEBouquetWidget : public CBEGlobals, public CMenuTarget, public CListHelp
 		void switchHideBouquet();
 		void switchLockBouquet();
 
-		void saveChanges();
+		/* show_error false: a failure goes to the log only, for an editor
+		   closing for a held message */
+		void saveChanges(bool show_error = true);
 		void discardChanges();
+		/* Ends a move and saves what changed, for an editor that closes at
+		   once (mustLeave). */
+		void leaveNow();
 
 		std::string inputName(const char* const defaultName, const neutrino_locale_t caption);
 		std::string getInfoText(int /*index*/) { return ""; };

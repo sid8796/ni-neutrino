@@ -18,8 +18,8 @@
 #include "teletext.h"
 #include "tuxtxt.h"
 #include <driver/framebuffer.h>
-#include <hardware/dmx.h>
-#include <hardware/video.h>
+#include <dmx_hal.h>
+#include <video_hal.h>
 #include <sys/stat.h>
 #include <global.h>
 #include <system/set_threadname.h>
@@ -760,7 +760,6 @@ int eval_triplet(int iOData, tstCachedPage *pstCachedPage,
 			{
 
 				int c = *pAPx0 + (*endcol == 40 ? *pAPx : 0);	/* current column */
-				int c1 = offset;
 				tstPageAttr *p = &page_atrb[offset];
 				do
 				{
@@ -790,7 +789,6 @@ int eval_triplet(int iOData, tstCachedPage *pstCachedPage,
 					if (bw) p->IgnoreAtBlackBgSubst = 0;
 					p++;
 					c++;
-					c1++;
 				} while (c < *endcol);
 			}
 			break;

@@ -47,6 +47,7 @@
 #include "client/msgtypes.h"
 #include "debug.h"
 #include "getservices.h"
+#include "livetp.h"
 #include "pat.h"
 #include "scanpmt.h"
 #include "scan.h"
@@ -65,10 +66,10 @@
 #include <pwrmngr.h>
 #endif
 
-#include <hardware/audio.h>
-#include <hardware/ca.h>
-#include <hardware/dmx.h>
-#include <hardware/video.h>
+#include <audio_hal.h>
+#include <ca_hal.h>
+#include <dmx_hal.h>
+#include <video_hal.h>
 
 #include <driver/abstime.h>
 #include <system/set_threadname.h>
@@ -1121,7 +1122,7 @@ bool CZapit::StartPip(const t_channel_id channel_id, int pip)
 	if (!g_info.hw_caps->can_pip)
 		return false;
 
-#if !HAVE_CST_HARDWARE && !HAVE_GENERIC_HARDWARE
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 	if (CNeutrinoApp::getInstance()->avinput_pip) {
 		StopPip(0);
 	}
@@ -1298,6 +1299,31 @@ bool CZapit::ZapForRecord(const t_channel_id channel_id)
 	}
 
 	return true;
+}
+
+/* A zap to the live channel that found no frontend leaves the live channel
+   and live_fe as they were, while a stream holds that frontend on its own
+   transponder. Both are set on zapit's thread and read here without a lock:
+   a reader that meets a zap in the middle sees the channel already set and
+   the frontend not yet tuned to it, and takes the zap for displaced. The
+   channel itself is read under the channel lock, since a reload frees the
+   channels under it. */
+bool CZapit::LiveDisplaced()
+{
+	const t_channel_id chid = live_channel_id;
+	CFrontend *fe = live_fe;
+	if (!chid)
+		return false;
+	transponder_id_t channel_tp;
+	{
+		CServiceManager::ChannelGuard guard;
+		CZapitChannel *channel = CServiceManager::getInstance()->FindChannel(chid);
+		if (!channel)
+			return false;
+		channel_tp = channel->getTransponderId();
+	}
+	return livetp::displaced(IS_WEBCHAN(chid), fe != NULL, fe && fe->tuned,
+				 fe ? fe->getTsidOnid() : 0, channel_tp, current_is_nvod);
 }
 
 bool CZapit::ZapForEpg(const t_channel_id channel_id, bool instandby)
@@ -1649,24 +1675,26 @@ bool CZapit::PrepareChannels()
 {
 	current_channel = 0;
 
-	g_bouquetManager->empty = true;
-	if (!CServiceManager::getInstance()->LoadServices(false, &forgetBorrowedChannels)){
-		g_bouquetManager->empty = false;
+	CBouquetManager::Rebuild rebuild(g_bouquetManager);
+	if (!CServiceManager::getInstance()->LoadServices(false, &forgetBorrowedChannels))
 		return false;
-	}
 	INFO("LoadServices: success");
 
 	/* LoadServices above has destroyed every CZapitChannel, and emptied the
-	   lists that borrow from them before it did. The application's lists are
-	   only rebuilt once the main loop gets to EVT_SERVICES_CHANGED; a
-	   channelsInit() still running on the main loop from an earlier reload
-	   takes no lock, so channels it read from the bouquets or the map before
-	   the reload freed them may have gone into the lists since. They are
-	   emptied once more here rather than left with whatever that took. */
+	   lists that borrow from them before it did. The application builds its
+	   lists anew in channelsInit(), which its main loop runs for a services
+	   or a bouquets event; not every caller of this sends one. This empties
+	   them once more, as a snapshot: it clears what they hold at this
+	   moment and does not keep them empty. A channelsInit() on the main
+	   loop reads under the channel lock, which LoadServices held while it
+	   emptied the lists and freed the channels, so it cannot have put a
+	   freed channel into them; but it may publish new lists before
+	   loadBouquets() below, and their bouquets then borrow the ones
+	   loadBouquets() frees. */
 	CNeutrinoApp::getInstance()->invalidateChannelLists();
 
 	g_bouquetManager->loadBouquets();
-	g_bouquetManager->empty = false;
+	rebuild.end();
 	/* save if services changed (update from sdt, etc) */
 	CServiceManager::getInstance()->SaveServices(true, true);
 	return true;
@@ -1983,6 +2011,7 @@ bool CZapit::ParseCommand(CBasicMessage::Header &rmsg, int connfd)
 			PrepareChannels();
 			list_changed = 0;
 		} else {
+			CBouquetManager::Rebuild rebuild(g_bouquetManager);
 			g_bouquetManager->clearAll();
 			g_bouquetManager->loadBouquets();
 		}
@@ -2363,10 +2392,8 @@ bool CZapit::ParseCommand(CBasicMessage::Header &rmsg, int connfd)
 	case CZapitMessages::CMD_SET_VIDEO_SYSTEM: {
 		CZapitMessages::commandInt msg;
 		CBasicServer::receive_data(connfd, &msg, sizeof(msg));
-		COsdHelpers::getInstance()->setVideoSystem(msg.val);
-		COsdHelpers::getInstance()->changeOsdResolution(0, true);
-		CNeutrinoApp::getInstance()->g_settings_video_Mode(msg.val);
-		coreapi::forgetSentVideo(coreapi::VideoSent::System);
+		/* the switch makes the OSD and the fonts anew: the GUI's work */
+		CNeutrinoApp::postToScreens(NeutrinoMessages::EVT_SET_VIDEO_SYSTEM, (neutrino_msg_data_t) msg.val);
 		break;
 	}
 #if 0
@@ -2462,7 +2489,8 @@ bool CZapit::ParseCommand(CBasicMessage::Header &rmsg, int connfd)
 		CZapitMessages::commandInt msg;
 		CBasicServer::receive_data(connfd, &msg, sizeof(msg));
 		mosd=(int) msg.val;
-		COsdHelpers::getInstance()->changeOsdResolution(mosd);
+		/* the switch makes the OSD and the fonts anew: the GUI's work */
+		CNeutrinoApp::postToScreens(NeutrinoMessages::EVT_SET_OSD_RES, (neutrino_msg_data_t) mosd);
 		break;
 	}
 

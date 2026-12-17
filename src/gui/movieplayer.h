@@ -42,7 +42,7 @@
 #include <gui/widget/hintbox.h>
 #include <gui/timeosd.h>
 #include <driver/record.h>
-#include <hardware/playback.h>
+#include <playback_hal.h>
 
 #include <stdio.h>
 
@@ -70,6 +70,15 @@ class CFrameBuffer;
 class CMoviePlayerGui : public CMenuTarget
 {
  public:
+	/* a programme of the schedule of a live stream: start and end in
+	   seconds since the epoch, and its title, which may be empty */
+	struct live_programme_t
+	{
+		time_t start;
+		time_t end;
+		std::string title;
+	};
+
 	enum state
 		{
 		    STOPPED     =  0,
@@ -108,6 +117,8 @@ class CMoviePlayerGui : public CMenuTarget
 		std::string name;
 		std::string resolution;
 		std::string header;//cookie
+		std::string decryption_keys;//CENC/ClearKey kid:key[,kid:key...]
+		std::string drmhandler_parameters;//drmhandler parameters (JSON)
 		int res1;
 		int bandwidth;
 	} livestream_info_struct_t;
@@ -189,6 +200,8 @@ class CMoviePlayerGui : public CMenuTarget
 #endif
 
 	std::string	cookie_header;
+	std::string	decryption_keys;
+	std::string	drmhandler_parameters;
 	std::string	info_1, info_2;
 	std::string    	currentaudioname;
 	bool		playing;
@@ -196,7 +209,7 @@ class CMoviePlayerGui : public CMenuTarget
 	int FileTimeOSD_tmp;
 	CMoviePlayerGui::state playstate;
 	int keyPressed;
-	bool isLuaPlay;
+	bool isScriptPlay;
 	bool haveLuaInfoFunc;
 	lua_State* luaState;
 	bool havePythonInfoFunc;
@@ -249,6 +262,18 @@ class CMoviePlayerGui : public CMenuTarget
 	/* playback from file */
 	bool is_file_player;
 	bool is_audio_playing;
+	/* a live stream from a UPnP server or a script: its length is only
+	   what has been buffered so far, so there is no position or remaining
+	   time to show */
+	bool is_live;
+	/* the schedule of a script's live stream, as the script knows it;
+	   the lcd4l thread reads it too, so it is only touched under
+	   live_mutex */
+	std::vector<live_programme_t> live_programmes;
+	OpenThreads::Mutex live_mutex;
+	/* the caller holds live_mutex */
+	int liveProgrammeNow();
+	void updatePercent();
 	bool iso_file;
 	bool stopped;
 	CFileBrowser * filebrowser;
@@ -310,6 +335,7 @@ class CMoviePlayerGui : public CMenuTarget
 #endif
 	bool getAudioName(int pid, std::string &apidtitle);
 	void getCurrentAudioName( bool file_player, std::string &audioname);
+	unsigned short playerAudioPid();
 	void addAudioFormat(int count, std::string &apidtitle, bool& enabled );
 
 	void handleMovieBrowser(neutrino_msg_t msg, int position = 0);
@@ -346,8 +372,8 @@ class CMoviePlayerGui : public CMenuTarget
 	static webtv_error_reason_t classifyWebtvOpenError(int code, bool dns_ok);
 	static bool classifyWebtvDnsErrorText(const std::string &text, const std::string &source_url, webtv_error_reason_t &reason, std::string &host);
 	bool selectLivestream(std::vector<livestream_info_t> &streamList, int res, livestream_info_t* info);
-	bool luaGetUrl(const std::string &script, const std::string &file, std::vector<livestream_info_t> &streamList, std::string *error_string = NULL, const std::string &display_name = std::string());
-	bool getLiveUrlDetailed(const std::string &url, const std::string &script, std::string &realUrl, std::string &_pretty_name, std::string &info1, std::string &info2, std::string &header, std::string &url2, webtv_error_reason_t *failure_reason = NULL, std::string *failure_host = NULL, std::string *failure_message = NULL);
+	bool scriptGetUrl(const std::string &script, const std::string &file, std::vector<livestream_info_t> &streamList, std::string *error_string = NULL, const std::string &display_name = std::string(), bool show_hint = true);
+	bool getLiveUrlDetailed(const std::string &url, const std::string &script, std::string &realUrl, std::string &_pretty_name, std::string &info1, std::string &info2, std::string &header, std::string &url2, webtv_error_reason_t *failure_reason = NULL, std::string *failure_host = NULL, std::string *failure_message = NULL, std::string *keys_out = NULL, std::string *drmhandler_params_out = NULL, bool show_hint = true);
 #if HAVE_CST_HARDWARE
 	bool fh_mediafile_id(const char *fname);
 #endif
@@ -380,12 +406,22 @@ class CMoviePlayerGui : public CMenuTarget
 	int GetDuration() { return duration; }
 	int getState() { return playstate; }
 	void UpdatePosition();
+	/* the schedule of the next live stream of a script, empty for none;
+	   see is_live */
+	void setLiveProgrammes(const std::vector<live_programme_t> &programmes);
+	/* the programme a live stream plays now, false without one */
+	bool getLiveProgramme(time_t &start, time_t &end);
+	/* the programme on air and the next one, as "HH:MM title", for the
+	   infobar; false, and both untouched, where the schedule has no title
+	   for the programme on air */
+	bool getLiveInfo(std::string &info1, std::string &info2);
 	tshift_mode timeshift;
 	void deleteTimeshift() { timeshift_deletion = true; }
 	void moveTimeshift() { timeshift_to_record = true; }
 	int file_prozent;
 	static cPlayback *getPlayback();
-	void SetFile(std::string &name, std::string &file, std::string info1="", std::string info2="", std::string file2="") { pretty_name = name; file_name = file; info_1 = info1; info_2 = info2; second_file_name = file2; }
+	/* drmparams: drmhandler parameters (JSON object, see container_drmhandler.h) for this play only */
+	void SetFile(std::string &name, std::string &file, std::string info1="", std::string info2="", std::string file2="", std::string drmparams="") { pretty_name = name; file_name = file; info_1 = info1; info_2 = info2; second_file_name = file2; drmhandler_parameters = drmparams; }
 	bool PlayBackgroundStart(const std::string &file, const std::string &name, t_channel_id chan, const std::string &script="");
 	void playRecording(const std::string &ts);
 	/* For a message a loop opened inside the player took instead of it: ends the playback and
@@ -417,8 +453,12 @@ class CMoviePlayerGui : public CMenuTarget
 	   player calls it with the four numbers the Lua one is called with. */
 	void setPythonInfoFunc(struct _object* obj, bool func) { pythonState = obj; havePythonInfoFunc = func; };
 	void getLivestreamInfo(std::string *i1, std::string *i2) { *i1=livestreamInfo1; *i2=livestreamInfo2; };
+	/* for the stream server and recordings, which work in the background:
+	   without the "Stream wird geladen" hint, which would land on whatever
+	   the user is looking at */
 	bool getLiveUrl(const std::string &url, const std::string &script, std::string &realUrl, std::string &_pretty_name, std::string &info1, std::string &info2, std::string &header, std::string &url2);
 	bool IsAudioPlaying() { return is_audio_playing; };
+	bool IsLive() { return is_live; };
 	void showMovieInfo();
 };
 

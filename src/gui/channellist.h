@@ -83,6 +83,8 @@ private:
 	unsigned int            origPosition;
 	unsigned int            newPosition;
 	bool			channelsChanged;
+	// channelsChanged as a move found it, given back when the move is cancelled
+	bool			changedBeforeMove;
 	bool			liveBouquet;
 
 	unsigned int		tuned;
@@ -118,7 +120,14 @@ private:
 	int			infozone_height;
 	int			previous_channellist_additional;
 
+	/* the request to the EPG painter: the index and the EPG id of the entry,
+	 * set by the list and taken by the painter under
+	 * paint_events_mutex; the painter sets -1 once it has the events, -2
+	 * ends it */
 	int			paint_events_index;
+	t_channel_id		paint_events_epgid;
+	// whether the painter runs; the painter itself does not touch it
+	bool			paint_events_running;
 	/* set by the EPG thread when it skipped a paint because something was
 	 * covering the infozone, read by the list loop to make up for it. Both
 	 * sides hold CFrameBuffer::overlay_paint_mutex while touching it. */
@@ -161,6 +170,7 @@ private:
 	void paint_events(int index);
 	void paint_events(CChannelEventList &evtlist);
 	static void *paint_events(void *arg);
+	void stopEventPainter();
 	void readEvents(const t_channel_id channel_id, CChannelEventList &evtlist);
 	void showdescription(int index);
 	typedef std::pair<std::string,int> epg_pair;
@@ -183,6 +193,7 @@ private:
 	void saveChanges(bool fav = true);
 	bool addChannelToBouquet();
 	void moveChannelToBouquet();
+	static bool SameTPWhileRecording(CZapitChannel * channel);
 
 	friend class CBouquet;
 public:
@@ -212,6 +223,9 @@ public:
 	t_satellite_position getActiveSatellitePosition(void) const;
 	int                  getActiveChannelNumber    (void) const;
 	t_channel_id         getActiveChannel_ChannelID(void) const;
+	/* The selected entry, or NULL: the list alias and the selection are read
+	   once each, so the size check and the access see the same list. */
+	CZapitChannel *      activeEntry(void) const;
 	CZapitChannel*	     getActiveChannel	       (void) const;
 
 	void zapTo(int pos, bool force = false);
@@ -242,6 +256,9 @@ public:
 	void SortChNumber(void);
 	bool SameTP(t_channel_id channel_id);
 	bool SameTP(CZapitChannel * channel = NULL);
+	/* the rule of SameTP() while a recording runs, for threads that must
+	   not touch a list object */
+	static bool SameTPWhileRecording(t_channel_id channel_id);
 	CLastChannel & getLastChannels() { return lastChList; }
 	bool showEmptyError();
 	int getSelected() { return selected; }

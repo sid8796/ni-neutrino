@@ -498,13 +498,17 @@ bool CMovieBrowser::onButtonPressMovieInfoList(neutrino_msg_t msg)
 	if (msg == CRCInput::RC_up)
 		if (m_windowFocus == MB_FOCUS_MOVIE_INFO2 && m_settings.browserAdditional)
 			m_pcInfo2->scrollPageUp(1);
-		else
+		else {
 			m_pcInfo1->scrollPageUp(1);
+			m_info1Paged = true;
+		}
 	else if (msg == CRCInput::RC_down)
 		if (m_windowFocus == MB_FOCUS_MOVIE_INFO2 && m_settings.browserAdditional)
 			m_pcInfo2->scrollPageDown(1);
-		else
+		else {
 			m_pcInfo1->scrollPageDown(1);
+			m_info1Paged = true;
+		}
 	else
 		result = false;
 
@@ -571,6 +575,8 @@ void CMovieBrowser::onSetGUIWindow(MB_GUI gui)
 		m_showMovieInfo = false;
 
 		m_pcInfo1->hide();
+		// the frame round it is not the text box's to take away
+		framebuffer->paintBackgroundBoxRel(m_cBoxFrameInfo1.iX, m_cBoxFrameInfo1.iY, m_cBoxFrameInfo1.iWidth, m_cBoxFrameInfo1.iHeight);
 		if (m_windowFocus == MB_FOCUS_BROWSER && m_settings.browserAdditional)
 		{
 			hideMovieCover();

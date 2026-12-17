@@ -66,6 +66,7 @@
 
 #include <coreapi/archive.h>
 #include <coreapi/channels.h>
+#include <coreapi/osd.h>
 #include <coreapi/streaming.h>
 #include <coreapi/system.h>
 #include <coreapi/update.h>
@@ -83,6 +84,7 @@
 #include <coreapi/box/apply_video.h>
 #include <coreapi/box/apply_weather.h>
 #include <coreapi/base/deps.h>
+#include <coreapi/base/editgate.h>
 #include <coreapi/base/messagebridge.h>
 
 #ifdef ENABLE_NI_WEB
@@ -138,6 +140,7 @@
 #include "gui/webchannels_setup.h"
 
 #include "gui/widget/hintbox.h"
+#include "gui/widget/progresswindow.h"
 #include "gui/widget/icons.h"
 #include "gui/widget/menue.h"
 #include "gui/widget/settingitem.h"
@@ -158,9 +161,9 @@
 #include "gui/poweroff_menu.h"
 #include "gui/components/cc_item_progressbar.h"
 
-#include <hardware/audio.h>
-#include <hardware/ca.h>
-#include <hardware/video.h>
+#include <audio_hal.h>
+#include <ca_hal.h>
+#include <video_hal.h>
 #include <cs_api.h>
 #include <pwrmngr.h>
 
@@ -178,6 +181,7 @@
 
 #include <zapit/debug.h>
 #include <zapit/zapit.h>
+#include <OpenThreads/Mutex>
 #include <zapit/getservices.h>
 #include <zapit/satconfig.h>
 #include <zapit/scan.h>
@@ -289,7 +293,7 @@ CNeutrinoApp::CNeutrinoApp()
 : configfile('\t')
 {
 	standby_pressed_at.tv_sec = 0;
-#if HAVE_LIBSTB_HAL
+#if !HAVE_CST_HARDWARE
 	cCA *CA = NULL;
 	if (!CA)
 	{
@@ -310,29 +314,39 @@ CNeutrinoApp::CNeutrinoApp()
 	mode 			= NeutrinoModes::mode_unknown;
 	lastMode		= NeutrinoModes::mode_unknown;
 	channelList		= NULL;
+	activeList		= -1;
 	TVchannelList		= NULL;
 	RADIOchannelList	= NULL;
 	skipShutdownTimer	= false;
 	skipSleepTimer		= false;
 	lockStandbyCall         = false;
+	top_level_msg           = false;
+	plugins_reload_pending  = false;
+	timeshift_pending       = false;
 	deferred_deepstandby	= false;
 	deferred_recheck_timer	= 0;
 	webchannels_boot_check_done = false;
 	webchannels_retry_timer	= 0;
+	xmltv_delay_timer	= 0;
+	xmltv_delay_deadline	= 0;
+	xmltv_delay_due		= 0;
+	xmltv_last_webtv_start	= 0;
 	current_muted		= 0;
 	recordingstatus		= 0;
+	list_views_open		= 0;
 	channels_changed	= false;
 	favorites_changed	= false;
 	bouquets_changed	= false;
 	channels_init		= false;
 	reload_setup_pending	= false;
 	apply_settings_pending	= false;
+	favorites_missing	= false;
 	channelList_allowed	= true;
 	channelList_painted	= false;
 	blank_screen		= false;
 
 #if ENABLE_PIP
-#if !HAVE_CST_HARDWARE && !HAVE_GENERIC_HARDWARE
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 	avinput_pip = false;
 #endif
 #endif
@@ -381,7 +395,7 @@ const lcd_setting_struct_t lcd_setting[SNeutrinoSettings::LCD_SETTING_COUNT] =
 	{"lcd_show_volume"      , DEFAULT_LCD_SHOW_VOLUME      },
 	{"lcd_autodimm"         , DEFAULT_LCD_AUTODIMM         },
 	{"lcd_deepbrightness"   , DEFAULT_VFD_STANDBYBRIGHTNESS }
-#if HAVE_LIBSTB_HAL
+#if !HAVE_CST_HARDWARE
 	,{ "lcd_epgmode"        , 0 /*DEFAULT_LCD_EPGMODE*/ }
 #endif
 };
@@ -390,7 +404,7 @@ static SNeutrinoSettings::usermenu_t usermenu_default[] = {
 	{ CRCInput::RC_red,             "2,3,4,13,1,23,22",                     "",     "red"           },
 	{ CRCInput::RC_green,           "6",                                    "",     "green"         },
 	{ CRCInput::RC_yellow,          "7,35,freeze",                          "",     "yellow"        },
-	{ CRCInput::RC_blue,            "27,28,21,20,1,39,10,11,24,19,14",      "",     "blue"          },
+	{ CRCInput::RC_blue,            "27,43,21,20,1,39,10,11,24,19,14",      "",     "blue"          },
 #if BOXMODEL_HD51 || BOXMODEL_BRE2ZE4K || BOXMODEL_H7 || BOXMODEL_PROTEK4K || BOXMODEL_HD60 || BOXMODEL_HD61 || BOXMODEL_MULTIBOX || BOXMODEL_MULTIBOXSE
 	{ CRCInput::RC_playpause,       "9",                                    "",     "5"             },
 #else
@@ -535,6 +549,8 @@ int CNeutrinoApp::loadSetup(const char *fname)
 	g_settings.hdmi_cec_mode = configfile.getInt32("hdmi_cec_mode", 0);
 	g_settings.hdmi_cec_view_on = configfile.getInt32("hdmi_cec_view_on", 0);
 	g_settings.hdmi_cec_standby = configfile.getInt32("hdmi_cec_standby", 0);
+	g_settings.hdmi_cec_wakeup = configfile.getInt32("hdmi_cec_wakeup", 0);
+	g_settings.hdmi_cec_sleep = configfile.getInt32("hdmi_cec_sleep", 0);
 	g_settings.hdmi_cec_volume = configfile.getInt32("hdmi_cec_volume", 0);
 
 	// volume
@@ -543,8 +559,6 @@ int CNeutrinoApp::loadSetup(const char *fname)
 	g_settings.start_volume = configfile.getInt32("start_volume", -1);
 	if (g_settings.start_volume >= 0)
 		g_settings.current_volume = g_settings.start_volume;
-	if (g_settings.hdmi_cec_volume)
-		g_settings.current_volume = 100;
 	g_settings.audio_volume_percent_ac3 = configfile.getInt32("audio_volume_percent_ac3", 100);
 	g_settings.audio_volume_percent_pcm = configfile.getInt32("audio_volume_percent_pcm", 100);
 
@@ -750,6 +764,8 @@ int CNeutrinoApp::loadSetup(const char *fname)
 	g_settings.minimode = configfile.getInt32("minimode", 0);
 
 	g_settings.filesystem_is_utf8 = configfile.getBool("filesystem_is_utf8", true);
+
+	g_settings.hal_debug = configfile.getInt32("hal_debug", 0);
 
 	// shutdown
 	g_settings.shutdown_count = configfile.getInt32("shutdown_count", 0);
@@ -979,6 +995,7 @@ int CNeutrinoApp::loadSetup(const char *fname)
 
 	// webtv
 	g_settings.webtv_xml_auto = configfile.getInt32("webtv_xml_auto", 1);
+	g_settings.webtv_xml_mediathek = configfile.getInt32("webtv_xml_mediathek", 0) ? 1 : 0;
 	g_settings.webtv_stream_restart_attempts = configfile.getInt32("webtv_stream_restart_attempts", 1);
 	if (g_settings.webtv_stream_restart_attempts < 0)
 		g_settings.webtv_stream_restart_attempts = 0;
@@ -1091,7 +1108,7 @@ int CNeutrinoApp::loadSetup(const char *fname)
 	setSettingsText(g_settings.plugins_game, configfile.getString("plugins_game", ""));
 	setSettingsText(g_settings.plugins_lua, configfile.getString("plugins_lua", ""));
 	setSettingsText(g_settings.plugins_python, configfile.getString("plugins_python", ""));
-	setSettingsText(g_settings.plugins_script, configfile.getString("plugins_script", ""));
+	setSettingsText(g_settings.plugins_shell, configfile.getString("plugins_shell", ""));
 	setSettingsText(g_settings.plugins_tool, configfile.getString("plugins_tool", ""));
 
 	// default plugin for movieplayer
@@ -1615,6 +1632,34 @@ void CNeutrinoApp::upgradeSetup(const char * fname)
 	{
 		g_settings.power_off_selected = g_settings.shutdown_real ? 1 : 0;
 	}
+	/* The step of 20261114230000 put the livestreams of the mediathek into
+	   every list of WebTV sources. They are a switch of their own here,
+	   webtv_xml_mediathek, and off unless it is set; the list stays what
+	   the user entered. */
+	if (g_settings.version_pseudo < "20261126220000")
+	{
+		setSettingsText(g_settings.plugins_shell, configfile.getString("plugins_script", g_settings.plugins_shell));
+		configfile.deleteKey("plugins_script");
+	}
+	if (g_settings.version_pseudo < "20261126223000")
+	{
+		g_settings.personalize[SNeutrinoSettings::P_UMENU_PLUGIN_TYPE_SHELL] = configfile.getInt32("personalize_usermenu_plugin_type_scripts", g_settings.personalize[SNeutrinoSettings::P_UMENU_PLUGIN_TYPE_SHELL]);
+		configfile.deleteKey("personalize_usermenu_plugin_type_scripts");
+		g_settings.personalize[SNeutrinoSettings::P_MAIN_SHELL] = configfile.getInt32("personalize_scripts", g_settings.personalize[SNeutrinoSettings::P_MAIN_SHELL]);
+		configfile.deleteKey("personalize_scripts");
+	}
+	if (g_settings.version_pseudo < "20261214230000")
+	{
+		/* With the CEC volume control set, the level saved could be the
+		   device's: 100 from the start, after a volume key what the device
+		   reported, 0 when it reported nothing. The box's own level, which
+		   it keeps now and falls back to while the device does not answer,
+		   starts from the default where it is 100 or 0, unless a start
+		   volume is set; any other level is kept. */
+		if (configfile.getInt32("hdmi_cec_volume", 0) && g_settings.start_volume < 0 &&
+		    (g_settings.current_volume == 0 || g_settings.current_volume == 100))
+			g_settings.current_volume = 75;
+	}
 
 	setSettingsText(g_settings.version_pseudo, NEUTRINO_VERSION_PSEUDO);
 	configfile.setString("version_pseudo", g_settings.version_pseudo);
@@ -1705,10 +1750,12 @@ void CNeutrinoApp::saveSetup(const char *fname)
 	configfile.setInt32("hdmi_cec_mode", g_settings.hdmi_cec_mode);
 	configfile.setInt32("hdmi_cec_view_on", g_settings.hdmi_cec_view_on);
 	configfile.setInt32("hdmi_cec_standby", g_settings.hdmi_cec_standby);
+	configfile.setInt32("hdmi_cec_wakeup", g_settings.hdmi_cec_wakeup);
+	configfile.setInt32("hdmi_cec_sleep", g_settings.hdmi_cec_sleep);
 	configfile.setInt32("hdmi_cec_volume", g_settings.hdmi_cec_volume);
 
 	// volume
-	configfile.setInt32( "current_volume", g_settings.current_volume );
+	configfile.setInt32( "current_volume", CVolume::ownVolume() );
 	configfile.setInt32("current_volume_step", g_settings.current_volume_step);
 	configfile.setInt32( "start_volume", g_settings.start_volume );
 	configfile.setInt32("audio_volume_percent_ac3", g_settings.audio_volume_percent_ac3);
@@ -1859,6 +1906,8 @@ void CNeutrinoApp::saveSetup(const char *fname)
 	configfile.setInt32("minimode", g_settings.minimode);
 
 	configfile.setBool("filesystem_is_utf8", g_settings.filesystem_is_utf8);
+
+	configfile.setInt32("hal_debug", g_settings.hal_debug);
 
 	// shutdown
 	configfile.setInt32("shutdown_count", g_settings.shutdown_count);
@@ -2019,6 +2068,7 @@ void CNeutrinoApp::saveSetup(const char *fname)
 
 	// webtv
 	configfile.setInt32("webtv_xml_auto", g_settings.webtv_xml_auto);
+	configfile.setInt32("webtv_xml_mediathek", g_settings.webtv_xml_mediathek);
 	configfile.setInt32("webtv_stream_restart_attempts", g_settings.webtv_stream_restart_attempts);
 	configfile.setInt32("webtv_dns_diagnostics", g_settings.webtv_dns_diagnostics);
 	int webtv_count = 0;
@@ -2067,7 +2117,7 @@ void CNeutrinoApp::saveSetup(const char *fname)
 	configfile.setString("plugins_game", g_settings.plugins_game);
 	configfile.setString("plugins_lua", g_settings.plugins_lua);
 	configfile.setString("plugins_python", g_settings.plugins_python);
-	configfile.setString("plugins_script", g_settings.plugins_script);
+	configfile.setString("plugins_shell", g_settings.plugins_shell);
 	configfile.setString("plugins_tool", g_settings.plugins_tool);
 
 	// default plugin for movieplayer
@@ -2349,12 +2399,14 @@ void CNeutrinoApp::saveSetup(const char *fname)
 
 	const bool is_live_file = !strcmp(fname, NEUTRINO_SETTINGS_FILE);
 	const bool was_modified = configfile.getModifiedFlag();
+	bool written = false;
 	if (!is_live_file || was_modified)
-		configfile.saveConfig(fname);
+		written = configfile.saveConfig(fname);
 
 	/* Menu commits and web writes both end here. A backup under another
-	   name, or a save that changed nothing, is no news. */
-	if (is_live_file && was_modified)
+	   name, a save that changed nothing, or one that did not reach the file
+	   is no news. */
+	if (is_live_file && was_modified && written)
 		coreapi::settings::announceSettingsChanged();
 }
 
@@ -2380,14 +2432,19 @@ static void clearBouquetChannels(CBouquetList *list)
    lists again everything they hold would name a freed object. Emptying them
    costs a reader that arrives in the window nothing it would not also see on
    a box whose bouquets are empty, which is a state every one of these lists
-   reaches anyway. The set is the one channelsInit() deletes and creates
-   again, so a list added there belongs here too. */
+   reaches anyway. The set is the one channelsInit() replaces, so a list
+   added there belongs here too. */
 void CNeutrinoApp::invalidateChannelLists(bool lock_held)
 {
 	/* Under the channel manager's own lock, although nothing here touches the
 	   channel map: what is emptied are the lists whose readers hold that lock
 	   while they walk them, and a walk and this running at once is a reader
 	   asking a list its length and then indexing a list that has none.
+	   channelsInit() holds it as well while it builds and publishes the
+	   lists and runs SetChannelMode() on them; the walks of the main loop
+	   do not. Taken here rather than around the call in
+	   PrepareChannels, so that call stays the single statement
+	   check-channellist-invalidation.sh reads.
 
 	   Safe to take from the thread that calls this: the read of the services
 	   above it has already given the lock back, and nothing below reaches into
@@ -2414,8 +2471,49 @@ void CNeutrinoApp::invalidateChannelLists(bool lock_held)
 	clearBouquetChannels(RADIOwebList);
 	clearBouquetChannels(AllFavBouquetList);
 
+	{
+		OpenThreads::ScopedLock<OpenThreads::Mutex> ids_lock(listChannelIdsMutex);
+		listChannelIds[0].clear();
+		listChannelIds[1].clear();
+	}
+
 	if (!lock_held)
 		CServiceManager::getInstance()->UnlockChannels();
+}
+
+std::vector<t_channel_id> CNeutrinoApp::getActiveListChannelIds()
+{
+	const int list = activeList;
+	if (list < 0)
+		return std::vector<t_channel_id>();
+	OpenThreads::ScopedLock<OpenThreads::Mutex> ids_lock(listChannelIdsMutex);
+	return listChannelIds[list];
+}
+
+/* Milliseconds of the monotonic clock for the log lines of channelsInit(),
+   0 if the clock cannot be read. Silent, unlike time_monotonic_ms(), which
+   reports a failure on stderr: this one runs under the channel lock. */
+static unsigned int channels_clock_ms(void)
+{
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		return 0;
+	return (unsigned int)ts.tv_sec * 1000u + (unsigned int)(ts.tv_nsec / 1000000);
+}
+
+bool CNeutrinoApp::copyActiveChannel(t_channel_id &id, t_channel_id &epg_id, int &number, std::string *name)
+{
+	CServiceManager::ChannelGuard guard;
+	CChannelList *list = channelList;
+	CZapitChannel *channel = list ? list->activeEntry() : NULL;
+	if (!channel)
+		return false;
+	id = channel->getChannelID();
+	epg_id = channel->getEpgID();
+	number = channel->number;
+	if (name)
+		*name = channel->getName();
+	return true;
 }
 
 void CNeutrinoApp::channelsInit(bool bOnly)
@@ -2423,229 +2521,301 @@ void CNeutrinoApp::channelsInit(bool bOnly)
 	CBouquet* tmp;
 
 	printf("[neutrino] Creating channels lists...\n");
-	TIMER_START();
+	const unsigned int start_ms = channels_clock_ms();
 
-	memset(tvsort, -1, sizeof(tvsort));
-	memset(radiosort, -1, sizeof(tvsort));
+	/* Before the hold: its addBouquet takes the channel lock. */
+	ensureFavoritesBouquet();
 
-	if(g_bouquetManager && g_bouquetManager->existsUBouquet(DEFAULT_BQ_NAME_FAV, true) == -1)
-		g_bouquetManager->addBouquet(DEFAULT_BQ_NAME_FAV, true, true);
-
-	if(TVbouquetList) delete TVbouquetList;
-	if(RADIObouquetList) delete RADIObouquetList;
-
-	if(TVfavList) delete TVfavList;
-	if(RADIOfavList) delete RADIOfavList;
-
-	if(TVchannelList) delete TVchannelList;
-	if(RADIOchannelList) delete RADIOchannelList;
-
-	if(TVwebList) delete TVwebList;
-	if(RADIOwebList) delete RADIOwebList;
-
-	TVchannelList = new CChannelList(g_Locale->getText(LOCALE_CHANNELLIST_HEAD), false, true);
-	TVbouquetList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_PROVS));
-	TVfavList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_FAVS));
-	TVwebList = new CBouquetList(g_Locale->getText(LOCALE_BOUQUETNAME_WEBTV));
-
-	RADIOchannelList = new CChannelList(g_Locale->getText(LOCALE_CHANNELLIST_HEAD), false, true);
-	RADIObouquetList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_PROVS));
-	RADIOfavList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_FAVS));
-	RADIOwebList = new CBouquetList(g_Locale->getText(LOCALE_BOUQUETNAME_WEBRADIO));
+	/* The lists replaced below, deleted after the hold: deleting a
+	   CChannelList also tears down the header and the mini TV that all
+	   lists share. */
+	std::vector<CChannelList *> old_channel_lists;
+	std::vector<CBouquetList *> old_bouquet_lists;
+	/* The lines of the build, printed after the hold: a write to stdout
+	   can wait for the stream lock or for room in the pipe. The lines of
+	   SetChannelMode() and of the lists' adjustToChannelID() still go out
+	   in the hold. */
+	std::string log;
+	char line[256];
+	/* set by SetChannelMode() when the display has to follow the list */
+	bool mirror = false;
 
 	int tvi = 0, ri = 0;
 
 	ZapitChannelList zapitList, webtvList, webradioList;
+	std::vector<t_channel_id> ids[2];
 
-	/* all TV channels */
-	CServiceManager::getInstance()->GetAllTvChannels(zapitList);
-	tvi = zapitList.size();
-	TVchannelList->SetChannelList(&zapitList);
+	const unsigned int wait_start = channels_clock_ms();
+	unsigned int hold_start;
 
-	/* all RADIO channels */
-	CServiceManager::getInstance()->GetAllRadioChannels(zapitList);
-	ri = zapitList.size();
+	/* One hold of the load lock and then the channel lock, the order
+	   LoadServices() takes them in: the services, the bouquets and the
+	   satellite map are read, the lists built and published, and
+	   SetChannelMode() run on the new ones, while no reload can free a
+	   channel they point to and no reader that holds the channel lock can
+	   meet a list half built. */
+	{
+		CServiceManager::LoadGuard load_guard;
+		CServiceManager::ChannelGuard guard;
+		hold_start = channels_clock_ms();
 
-	RADIOchannelList->SetChannelList(&zapitList);
+		memset(tvsort, -1, sizeof(tvsort));
+		memset(radiosort, -1, sizeof(tvsort));
 
-	printf("[neutrino] got %d TV and %d RADIO channels\n", tvi, ri); fflush(stdout);
-	TIMER_STOP("[neutrino] all channels took");
+		old_channel_lists.push_back(TVchannelList);
+		TVchannelList = new CChannelList(g_Locale->getText(LOCALE_CHANNELLIST_HEAD), false, true);
+		old_bouquet_lists.push_back(TVbouquetList);
+		TVbouquetList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_PROVS));
+		old_bouquet_lists.push_back(TVfavList);
+		TVfavList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_FAVS));
+		old_bouquet_lists.push_back(TVwebList);
+		TVwebList = new CBouquetList(g_Locale->getText(LOCALE_BOUQUETNAME_WEBTV));
 
-	/* unless we will do real channel delete from allchans, needed once ? */
-	if(!bOnly) {
-		if(TVallList) delete TVallList;
-		if(RADIOallList) delete RADIOallList;
+		old_channel_lists.push_back(RADIOchannelList);
+		RADIOchannelList = new CChannelList(g_Locale->getText(LOCALE_CHANNELLIST_HEAD), false, true);
+		old_bouquet_lists.push_back(RADIObouquetList);
+		RADIObouquetList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_PROVS));
+		old_bouquet_lists.push_back(RADIOfavList);
+		RADIOfavList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_FAVS));
+		old_bouquet_lists.push_back(RADIOwebList);
+		RADIOwebList = new CBouquetList(g_Locale->getText(LOCALE_BOUQUETNAME_WEBRADIO));
 
-		TVallList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_HEAD));
-		tmp = TVallList->addBouquet(g_Locale->getText(LOCALE_CHANNELLIST_HEAD));
-		tmp->channelList->SetChannelList(&TVchannelList->getChannels());
+		/* all TV channels */
+		CServiceManager::getInstance()->GetAllTvChannels(zapitList);
+		tvi = zapitList.size();
+		TVchannelList->SetChannelList(&zapitList);
+		for (ZapitChannelList::iterator it = zapitList.begin(); it != zapitList.end(); ++it)
+			ids[0].push_back((*it)->getChannelID());
 
-		RADIOallList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_HEAD));
-		tmp = RADIOallList->addBouquet(g_Locale->getText(LOCALE_CHANNELLIST_HEAD));
-		tmp->channelList->SetChannelList(&RADIOchannelList->getChannels());
+		/* all RADIO channels */
+		CServiceManager::getInstance()->GetAllRadioChannels(zapitList);
+		ri = zapitList.size();
 
-		if(TVsatList) delete TVsatList;
-		TVsatList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_SATS));
-		if(RADIOsatList) delete RADIOsatList;
-		RADIOsatList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_SATS));
+		RADIOchannelList->SetChannelList(&zapitList);
+		for (ZapitChannelList::iterator it = zapitList.begin(); it != zapitList.end(); ++it)
+			ids[1].push_back((*it)->getChannelID());
 
-		/* all TV / RADIO channels per satellite */
-		sat_iterator_t sit;
-		satellite_map_t satlist = CServiceManager::getInstance()->SatelliteList();
-		for(sit = satlist.begin(); sit != satlist.end(); sit++) {
-			if (!CServiceManager::getInstance()->GetAllSatelliteChannels(zapitList, sit->first))
-				continue;
+		/* swapped, so the old ids are freed with ids[] after the hold */
+		{
+			OpenThreads::ScopedLock<OpenThreads::Mutex> ids_lock(listChannelIdsMutex);
+			listChannelIds[0].swap(ids[0]);
+			listChannelIds[1].swap(ids[1]);
+		}
 
-			tvi = 0, ri = 0;
-			CBouquet* tmp1 = TVsatList->addBouquet(sit->second.name.c_str());
-			CBouquet* tmp2 = RADIOsatList->addBouquet(sit->second.name.c_str());
-			tmp1->satellitePosition = tmp2->satellitePosition = sit->first;
+		snprintf(line, sizeof(line), "[neutrino] got %d TV and %d RADIO channels\n", tvi, ri);
+		log += line;
+		snprintf(line, sizeof(line), "[neutrino] all channels took: %u msec\n", channels_clock_ms() - start_ms);
+		log += line;
 
-			for(zapit_list_it_t it = zapitList.begin(); it != zapitList.end(); it++) {
-				if ((*it)->getServiceType() == ST_DIGITAL_TELEVISION_SERVICE) {
-					tmp1->channelList->addChannel(*it);
-					tvi++;
+		/* unless we will do real channel delete from allchans, needed once ? */
+		if(!bOnly) {
+			old_bouquet_lists.push_back(TVallList);
+			TVallList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_HEAD));
+			tmp = TVallList->addBouquet(g_Locale->getText(LOCALE_CHANNELLIST_HEAD));
+			tmp->channelList->SetChannelList(&TVchannelList->getChannels());
+
+			old_bouquet_lists.push_back(RADIOallList);
+			RADIOallList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_HEAD));
+			tmp = RADIOallList->addBouquet(g_Locale->getText(LOCALE_CHANNELLIST_HEAD));
+			tmp->channelList->SetChannelList(&RADIOchannelList->getChannels());
+
+			old_bouquet_lists.push_back(TVsatList);
+			TVsatList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_SATS));
+			old_bouquet_lists.push_back(RADIOsatList);
+			RADIOsatList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_SATS));
+
+			/* all TV / RADIO channels per satellite */
+			sat_iterator_t sit;
+			satellite_map_t satlist = CServiceManager::getInstance()->SatelliteList();
+			for(sit = satlist.begin(); sit != satlist.end(); sit++) {
+				if (!CServiceManager::getInstance()->GetAllSatelliteChannels(zapitList, sit->first))
+					continue;
+
+				/* sorted first, so that a bouquet is only made for channels
+				   it gets: deleting an empty one would delete its
+				   CChannelList under the lock */
+				ZapitChannelList sat_tv, sat_radio;
+				for(zapit_list_it_t it = zapitList.begin(); it != zapitList.end(); it++) {
+					if ((*it)->getServiceType() == ST_DIGITAL_TELEVISION_SERVICE)
+						sat_tv.push_back(*it);
+					else if ((*it)->getServiceType() == ST_DIGITAL_RADIO_SOUND_SERVICE)
+						sat_radio.push_back(*it);
 				}
-				else if ((*it)->getServiceType() == ST_DIGITAL_RADIO_SOUND_SERVICE) {
-					tmp2->channelList->addChannel(*it);
-					ri++;
+				tvi = sat_tv.size();
+				ri = sat_radio.size();
+				if (tvi) {
+					CBouquet* tmp1 = TVsatList->addBouquet(sit->second.name.c_str());
+					tmp1->satellitePosition = sit->first;
+					for(zapit_list_it_t it = sat_tv.begin(); it != sat_tv.end(); it++)
+						tmp1->channelList->addChannel(*it);
+				}
+				if (ri) {
+					CBouquet* tmp2 = RADIOsatList->addBouquet(sit->second.name.c_str());
+					tmp2->satellitePosition = sit->first;
+					for(zapit_list_it_t it = sat_radio.begin(); it != sat_radio.end(); it++)
+						tmp2->channelList->addChannel(*it);
+				}
+				log += "[neutrino] created ";
+				log += sit->second.name;
+				snprintf(line, sizeof(line), " (%d) bouquet with %d TV and %d RADIO channels\n", sit->first, tvi, ri);
+				log += line;
+				snprintf(line, sizeof(line), "[neutrino] sat took: %u msec\n", channels_clock_ms() - start_ms);
+				log += line;
+			}
+			/* all WebTV channels */
+			if (g_settings.make_webtv_list) {
+				if (CServiceManager::getInstance()->GetAllWebTVChannels(webtvList)) {
+					/* all channels */
+					CBouquet* webtvBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_WEBTV), false, true);
+					webtvBouquet->channelList->SetChannelList(&webtvList);
+					TVallList->Bouquets.push_back(webtvBouquet);
+#if 0
+					/* "satellite" */
+					webtvBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_WEBTV), false, true);
+					webtvBouquet->channelList->SetChannelList(&webtvList);
+					TVsatList->Bouquets.push_back(webtvBouquet);
+#endif
+					snprintf(line, sizeof(line), "[neutrino] got %d WebTV channels\n", (int)webtvList.size());
+					log += line;
 				}
 			}
-			printf("[neutrino] created %s (%d) bouquet with %d TV and %d RADIO channels\n", sit->second.name.c_str(), sit->first, tvi, ri);
-			if(!tvi)
-				TVsatList->deleteBouquet(tmp1);
-			if(!ri)
-				RADIOsatList->deleteBouquet(tmp2);
-
-			TIMER_STOP("[neutrino] sat took");
-		}
-		/* all WebTV channels */
-		if (g_settings.make_webtv_list) {
-			if (CServiceManager::getInstance()->GetAllWebTVChannels(webtvList)) {
-				/* all channels */
-				CBouquet* webtvBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_WEBTV), false, true);
-				webtvBouquet->channelList->SetChannelList(&webtvList);
-				TVallList->Bouquets.push_back(webtvBouquet);
+			/* all WebRadio channels */
+			if (g_settings.make_webradio_list) {
+				if (CServiceManager::getInstance()->GetAllWebRadioChannels(webradioList)) {
+					/* all channels */
+					CBouquet* webradioBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_WEBRADIO), false, true);
+					webradioBouquet->channelList->SetChannelList(&webradioList);
+					RADIOallList->Bouquets.push_back(webradioBouquet);
 #if 0
-				/* "satellite" */
-				webtvBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_WEBTV), false, true);
-				webtvBouquet->channelList->SetChannelList(&webtvList);
-				TVsatList->Bouquets.push_back(webtvBouquet);
+					/* "satellite" */
+					webradioBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_WEBRADIO), false, true);
+					webradioBouquet->channelList->SetChannelList(&webradioList);
+					RADIOsatList->Bouquets.push_back(webradioBouquet);
 #endif
-				printf("[neutrino] got %d WebTV channels\n", (int)webtvList.size()); fflush(stdout);
+					snprintf(line, sizeof(line), "[neutrino] got %d WebRadio channels\n", (int)webradioList.size());
+					log += line;
+				}
 			}
+			/* all HD channels */
+			if (g_settings.make_hd_list) {
+				if (CServiceManager::getInstance()->GetAllHDChannels(zapitList)) {
+					CBouquet* hdBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_HDTV), false, true);
+					hdBouquet->channelList->SetChannelList(&zapitList);
+					TVallList->Bouquets.push_back(hdBouquet);
+					snprintf(line, sizeof(line), "[neutrino] got %d HD channels\n", (int)zapitList.size());
+					log += line;
+				}
+				if (CServiceManager::getInstance()->GetAllUHDChannels(zapitList)) {
+					CBouquet* uhdBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_UHDTV), false, true);
+					uhdBouquet->channelList->SetChannelList(&zapitList);
+					TVallList->Bouquets.push_back(uhdBouquet);
+					snprintf(line, sizeof(line), "[neutrino] got %d UHD channels\n", (int)zapitList.size());
+					log += line;
+				}
+			}
+			/* new channels */
+			if (g_settings.make_new_list) {
+				if (CServiceManager::getInstance()->GetAllTvChannels(zapitList, CZapitChannel::NEW)) {
+					CBouquet* newBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_NEW), false, true);
+					newBouquet->channelList->SetChannelList(&zapitList);
+					TVallList->Bouquets.push_back(newBouquet);
+					snprintf(line, sizeof(line), "[neutrino] got %d new TV channels\n", (int)zapitList.size());
+					log += line;
+				}
+				if (CServiceManager::getInstance()->GetAllRadioChannels(zapitList, CZapitChannel::NEW)) {
+					CBouquet* newBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_NEW), false, true);
+					newBouquet->channelList->SetChannelList(&zapitList);
+					RADIOallList->Bouquets.push_back(newBouquet);
+					snprintf(line, sizeof(line), "[neutrino] got %d new RADIO channels\n", (int)zapitList.size());
+					log += line;
+				}
+			}
+			/* removed channels */
+			if (g_settings.make_removed_list) {
+				if (CServiceManager::getInstance()->GetAllTvChannels(zapitList, CZapitChannel::REMOVED)) {
+					CBouquet* newBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_REMOVED), false, true);
+					newBouquet->channelList->SetChannelList(&zapitList);
+					TVallList->Bouquets.push_back(newBouquet);
+					snprintf(line, sizeof(line), "[neutrino] got %d removed TV channels\n", (int)zapitList.size());
+					log += line;
+				}
+				if (CServiceManager::getInstance()->GetAllRadioChannels(zapitList, CZapitChannel::REMOVED)) {
+					CBouquet* newBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_REMOVED), false, true);
+					newBouquet->channelList->SetChannelList(&zapitList);
+					RADIOallList->Bouquets.push_back(newBouquet);
+					snprintf(line, sizeof(line), "[neutrino] got %d removed RADIO channels\n", (int)zapitList.size());
+					log += line;
+				}
+			}
+			snprintf(line, sizeof(line), "[neutrino] sats took: %u msec\n", channels_clock_ms() - start_ms);
+			log += line;
 		}
-		/* all WebRadio channels */
-		if (g_settings.make_webradio_list) {
-			if (CServiceManager::getInstance()->GetAllWebRadioChannels(webradioList)) {
-				/* all channels */
-				CBouquet* webradioBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_WEBRADIO), false, true);
-				webradioBouquet->channelList->SetChannelList(&webradioList);
-				RADIOallList->Bouquets.push_back(webradioBouquet);
-#if 0
-				/* "satellite" */
-				webradioBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_WEBRADIO), false, true);
-				webradioBouquet->channelList->SetChannelList(&webradioList);
-				RADIOsatList->Bouquets.push_back(webradioBouquet);
-#endif
-				printf("[neutrino] got %d WebRadio channels\n", (int)webradioList.size()); fflush(stdout);
-			}
-		}
-		/* all HD channels */
-		if (g_settings.make_hd_list) {
-			if (CServiceManager::getInstance()->GetAllHDChannels(zapitList)) {
-				CBouquet* hdBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_HDTV), false, true);
-				hdBouquet->channelList->SetChannelList(&zapitList);
-				TVallList->Bouquets.push_back(hdBouquet);
-				printf("[neutrino] got %d HD channels\n", (int)zapitList.size()); fflush(stdout);
-			}
-			if (CServiceManager::getInstance()->GetAllUHDChannels(zapitList)) {
-				CBouquet* uhdBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_UHDTV), false, true);
-				uhdBouquet->channelList->SetChannelList(&zapitList);
-				TVallList->Bouquets.push_back(uhdBouquet);
-				printf("[neutrino] got %d UHD channels\n", (int)zapitList.size()); fflush(stdout);
-			}
-		}
-		/* new channels */
-		if (g_settings.make_new_list) {
-			if (CServiceManager::getInstance()->GetAllTvChannels(zapitList, CZapitChannel::NEW)) {
-				CBouquet* newBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_NEW), false, true);
-				newBouquet->channelList->SetChannelList(&zapitList);
-				TVallList->Bouquets.push_back(newBouquet);
-				printf("[neutrino] got %d new TV channels\n", (int)zapitList.size()); fflush(stdout);
-			}
-			if (CServiceManager::getInstance()->GetAllRadioChannels(zapitList, CZapitChannel::NEW)) {
-				CBouquet* newBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_NEW), false, true);
-				newBouquet->channelList->SetChannelList(&zapitList);
-				RADIOallList->Bouquets.push_back(newBouquet);
-				printf("[neutrino] got %d new RADIO channels\n", (int)zapitList.size()); fflush(stdout);
-			}
-		}
-		/* removed channels */
-		if (g_settings.make_removed_list) {
-			if (CServiceManager::getInstance()->GetAllTvChannels(zapitList, CZapitChannel::REMOVED)) {
-				CBouquet* newBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_REMOVED), false, true);
-				newBouquet->channelList->SetChannelList(&zapitList);
-				TVallList->Bouquets.push_back(newBouquet);
-				printf("[neutrino] got %d removed TV channels\n", (int)zapitList.size()); fflush(stdout);
-			}
-			if (CServiceManager::getInstance()->GetAllRadioChannels(zapitList, CZapitChannel::REMOVED)) {
-				CBouquet* newBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_REMOVED), false, true);
-				newBouquet->channelList->SetChannelList(&zapitList);
-				RADIOallList->Bouquets.push_back(newBouquet);
-				printf("[neutrino] got %d removed RADIO channels\n", (int)zapitList.size()); fflush(stdout);
-			}
-		}
-		TIMER_STOP("[neutrino] sats took");
-	}
 
-	delete AllFavBouquetList;
-	AllFavBouquetList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_FAVS));
-	/* Favorites and providers bouquets */
-	tvi = ri = 0;
-	if(g_bouquetManager){
-		for (uint32_t i = 0; i < g_bouquetManager->Bouquets.size(); i++) {
-			CZapitBouquet *b = g_bouquetManager->Bouquets[i];
-			if (!b->bHidden) {
-				if (b->getTvChannels(zapitList) || (g_settings.show_empty_favorites && b->bUser)) {
+		old_bouquet_lists.push_back(AllFavBouquetList);
+		AllFavBouquetList = new CBouquetList(g_Locale->getText(LOCALE_CHANNELLIST_FAVS));
+		/* Favorites and providers bouquets */
+		tvi = ri = 0;
+		if(g_bouquetManager){
+			for (uint32_t i = 0; i < g_bouquetManager->Bouquets.size(); i++) {
+				CZapitBouquet *b = g_bouquetManager->Bouquets[i];
+				if (!b->bHidden) {
+					if (b->getTvChannels(zapitList) || (g_settings.show_empty_favorites && b->bUser)) {
+						if(b->bUser)
+							tmp = TVfavList->addBouquet(b);
+						else if(b->bWebtv)
+							tmp = TVwebList->addBouquet(b);
+						else
+							tmp = TVbouquetList->addBouquet(b);
+
+						tmp->channelList->SetChannelList(&zapitList);
+						tvi++;
+					}
+					if (b->getRadioChannels(zapitList) || (g_settings.show_empty_favorites && b->bUser)) {
+						if(b->bUser)
+							tmp = RADIOfavList->addBouquet(b);
+						else if(b->bWebradio)
+							tmp = RADIOwebList->addBouquet(b);
+						else
+							tmp = RADIObouquetList->addBouquet(b);
+
+						tmp->channelList->SetChannelList(&zapitList);
+						ri++;
+					}
 					if(b->bUser)
-						tmp = TVfavList->addBouquet(b);
-					else if(b->bWebtv)
-						tmp = TVwebList->addBouquet(b);
-					else
-						tmp = TVbouquetList->addBouquet(b);
-
-					tmp->channelList->SetChannelList(&zapitList);
-					tvi++;
+						AllFavBouquetList->addBouquet(b);
 				}
-				if (b->getRadioChannels(zapitList) || (g_settings.show_empty_favorites && b->bUser)) {
-					if(b->bUser)
-						tmp = RADIOfavList->addBouquet(b);
-					else if(b->bWebradio)
-						tmp = RADIOwebList->addBouquet(b);
-					else
-						tmp = RADIObouquetList->addBouquet(b);
-
-					tmp->channelList->SetChannelList(&zapitList);
-					ri++;
-				}
-				if(b->bUser)
-					AllFavBouquetList->addBouquet(b);
 			}
 		}
-	}
 #if 0
-	if (!webtvList.empty()) {
-		/* provider */
-		CBouquet* webtvBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_WEBTV), false, true);
-		webtvBouquet->channelList->SetChannelList(&webtvList);
-		TVbouquetList->Bouquets.push_back(webtvBouquet);
-	}
+		if (!webtvList.empty()) {
+			/* provider */
+			CBouquet* webtvBouquet = new CBouquet(0, g_Locale->getText(LOCALE_BOUQUETNAME_WEBTV), false, true);
+			webtvBouquet->channelList->SetChannelList(&webtvList);
+			TVbouquetList->Bouquets.push_back(webtvBouquet);
+		}
 #endif
-	printf("[neutrino] got %d TV and %d RADIO bouquets\n", tvi, ri); fflush(stdout);
-	TIMER_STOP("[neutrino] took");
+		snprintf(line, sizeof(line), "[neutrino] got %d TV and %d RADIO bouquets\n", tvi, ri);
+		log += line;
+		snprintf(line, sizeof(line), "[neutrino] took: %u msec\n", channels_clock_ms() - start_ms);
+		log += line;
 
-	SetChannelMode(lastChannelMode);
+		SetChannelMode(lastChannelMode, &mirror);
+	}
+	const unsigned int hold_end = channels_clock_ms();
+
+	fputs(log.c_str(), stdout);
+	printf("[neutrino] channelsInit: lock wait %u msec, hold %u msec\n", hold_start - wait_start, hold_end - hold_start);
+	fflush(stdout);
+
+	for (std::vector<CBouquetList *>::iterator it = old_bouquet_lists.begin(); it != old_bouquet_lists.end(); ++it)
+		delete *it;
+	for (std::vector<CChannelList *>::iterator it = old_channel_lists.begin(); it != old_channel_lists.end(); ++it)
+		delete *it;
+
+#ifdef ENABLE_GRAPHLCD
+	if (mirror)
+		cGLCD::MirrorOSD(false);
+#endif
 	CEpgScan::getInstance()->ConfigureEIT();
 
 	/* one-shot retry when remote webchannel sources failed during boot,
@@ -2666,7 +2836,11 @@ void CNeutrinoApp::channelsInit(bool bOnly)
 	dprintf(DEBUG_DEBUG, "\nAll bouquets-channels received\n");
 }
 
-void CNeutrinoApp::SetChannelMode(int newmode)
+/* mirror_deferred: where given, the display update of the radio mode is
+   left to the caller, which gets true there and calls cGLCD::MirrorOSD()
+   itself once it holds no lock; channelsInit() gives it under the channel
+   lock. */
+void CNeutrinoApp::SetChannelMode(int newmode, bool *mirror_deferred)
 {
 	bool isRadioMode = (mode == NeutrinoModes::mode_radio || mode == NeutrinoModes::mode_webradio);
 
@@ -2675,61 +2849,54 @@ void CNeutrinoApp::SetChannelMode(int newmode)
 
 	if (isRadioMode) {
 		channelList = RADIOchannelList;
+		activeList = 1;
 		g_settings.channel_mode_radio = newmode;
 		sortmode = radiosort;
+		if (mirror_deferred)
+			*mirror_deferred = true;
+#ifdef ENABLE_GRAPHLCD
+		else
+			cGLCD::MirrorOSD(false);
+#endif
 	} else {
 		channelList = TVchannelList;
+		activeList = 0;
 		g_settings.channel_mode = newmode;
 		sortmode = tvsort;
 	}
 
 	switch(newmode) {
 		case LIST_MODE_FAV:
-			if (isRadioMode) {
-#ifdef ENABLE_GRAPHLCD
-				cGLCD::MirrorOSD(false);
-#endif
+			if (isRadioMode)
 				bouquetList = RADIOfavList;
-			} else
+			else
 				bouquetList = TVfavList;
 			break;
 		case LIST_MODE_SAT:
-			if (isRadioMode) {
-#ifdef ENABLE_GRAPHLCD
-				cGLCD::MirrorOSD(false);
-#endif
+			if (isRadioMode)
 				bouquetList = RADIOsatList;
-			} else
+			else
 				bouquetList = TVsatList;
 			break;
 		case LIST_MODE_WEB:
-			if (isRadioMode) {
-#ifdef ENABLE_GRAPHLCD
-				cGLCD::MirrorOSD(false);
-#endif
+			if (isRadioMode)
 				bouquetList = RADIOwebList;
-			} else
+			else
 				bouquetList = TVwebList;
 			break;
 		case LIST_MODE_ALL:
-			if (isRadioMode) {
-#ifdef ENABLE_GRAPHLCD
-				cGLCD::MirrorOSD(false);
-#endif
+			if (isRadioMode)
 				bouquetList = RADIOallList;
-			} else
+			else
 				bouquetList = TVallList;
 			break;
 		default:
 			newmode = LIST_MODE_PROV;
 			/* fall through */
 		case LIST_MODE_PROV:
-			if (isRadioMode) {
-#ifdef ENABLE_GRAPHLCD
-				cGLCD::MirrorOSD(false);
-#endif
+			if (isRadioMode)
 				bouquetList = RADIObouquetList;
-			} else
+			else
 				bouquetList = TVbouquetList;
 			break;
 	}
@@ -2747,7 +2914,7 @@ void CNeutrinoApp::SetChannelMode(int newmode)
 			if(g_settings.channellist_sort_mode == CChannelList::SORT_CH_NUMBER)
 				bouquetList->Bouquets[i]->channelList->SortChNumber();
 		}
-		adjustToChannelID(CZapit::getInstance()->GetCurrentChannelID());
+		adjustToChannelID(CZapit::getInstance()->GetCurrentChannelID(), mirror_deferred);
 	}
 	lastChannelMode = newmode;
 }
@@ -2970,6 +3137,338 @@ void CNeutrinoApp::reloadSetup()
 	coreapi::settings::applyReplaced([this]() { loadSetup(NEUTRINO_SETTINGS_FILE); });
 }
 
+/* What the channel list and the bouquet list changed in place and only marked:
+   written out, the lists built again where that was asked for, and the lists
+   set to the channel that plays. Where the outermost list closes
+   (showChannelList), and at the top of the main loop for a list opened
+   another way. True when there was something to save. */
+bool CNeutrinoApp::saveMarkedListEdits()
+{
+	if (!(channels_changed || favorites_changed || bouquets_changed || channels_init))
+		return false;
+
+	neutrino_locale_t loc = channels_init ? LOCALE_SERVICEMENU_RELOAD_HINT : LOCALE_BOUQUETEDITOR_SAVINGCHANGES;
+	CHintBox hintBox(LOCALE_MESSAGEBOX_INFO, g_Locale->getText(loc));
+	hintBox.paint();
+
+	bool saved = true;
+
+	if (favorites_changed) {
+		saved = g_bouquetManager->saveUBouquets();
+		if (!saved)
+			printf("[neutrino] saving the user bouquets failed\n");
+		if (!channels_init)
+			CEpgScan::getInstance()->ConfigureEIT();
+	}
+
+	if (channels_changed)
+		CServiceManager::getInstance()->SaveServices(true);
+
+	/* Asked even after the user bouquets failed, because the two files
+	   hold different lists and the one that can still be written should
+	   be. */
+	if (bouquets_changed && !g_bouquetManager->saveBouquets())
+	{
+		saved = false;
+		printf("[neutrino] saving the bouquets failed\n");
+	}
+
+	if (channels_init) {
+		g_bouquetManager->renumServices();
+		channelsInit(/*true*/);
+	}
+
+	/* Read before the four are put down, and only the three of them that
+	   move a channel between bouquets or renumber what is drawn: a channel
+	   renamed or locked is a change to that channel and not to any list
+	   holding it. */
+	const bool bouquets_touched = favorites_changed || bouquets_changed || channels_init;
+
+	favorites_changed = false;
+	channels_changed = false;
+	bouquets_changed = false;
+	channels_init = false;
+
+	t_channel_id live_channel_id = channelList->getActiveChannel_ChannelID();
+	if(!live_channel_id)
+		live_channel_id = CZapit::getInstance()->GetCurrentChannelID();
+	adjustToChannelID(live_channel_id);//FIXME what if deleted ?
+
+	/* This is where a list edited from the channel list or the bouquet
+	   list is finished, and a page over the network holding that list has
+	   no other way to learn of it. Still under the box that says it is
+	   saving, because it waits for the channel stack, and ahead of the
+	   message below, which stands until the viewer takes it away. */
+	if (bouquets_touched)
+		(void) coreapi::channels::announceBouquetsChanged();
+
+	hintBox.hide();
+
+	/* The one place the screen waits for the bouquet files, so the one
+	   place that can say they were not written. The lists the viewer just
+	   edited are in memory and stay usable; what is gone is the next
+	   start, which reads the file that was there before. Said after the
+	   box saying it is saving has gone, so that the two are not on the
+	   screen at once. */
+	if (!saved)
+		DisplayErrorMessage(g_Locale->getText(LOCALE_BOUQUETEDITOR_SAVEFAILED));
+	return true;
+}
+
+bool CNeutrinoApp::takeBouquetEdit(coreapi::editgate::BoxEdit &edit)
+{
+	if (edit.take())
+	{
+		/* A reload of the lists runs on the channel daemon's thread and empties
+		   them meanwhile, so a screen would point into lists being taken down. */
+		if (!g_bouquetManager || !g_bouquetManager->rebuilding())
+			return true;
+		edit.giveBack();
+	}
+	/* A notice that handles no message, and not a message box: that would handle
+	   what arrives meanwhile, among it the event the writer's change sends, and
+	   the lists it rebuilds may still be on the screens below this one. */
+	CHintBox hint(LOCALE_MESSAGEBOX_INFO, g_Locale->getText(LOCALE_BOUQUETEDITOR_NETWORK_BUSY));
+	hint.paint();
+	usleep(2 * 1000 * 1000);
+	hint.hide();
+	return false;
+}
+
+CNeutrinoApp::SystemMsgHold::SystemMsgHold()
+{
+	CNeutrinoApp::getInstance()->held_msgs.start();
+}
+
+CNeutrinoApp::SystemMsgHold::~SystemMsgHold()
+{
+	const std::vector<CHeldMessages::Held> back = CNeutrinoApp::getInstance()->held_msgs.stop();
+	for (std::vector<CHeldMessages::Held>::const_iterator it = back.begin(); it != back.end(); ++it)
+		g_RCInput->postMsgFirst(it->msg, it->data);
+	if (!back.empty())
+		printf("[neutrino] %u held message(s) handed back\n", (unsigned) back.size());
+}
+
+bool CNeutrinoApp::beginListEdit()
+{
+	return list_edits.held() || takeBouquetEdit(list_edits);
+}
+
+// Under a hold the caller has; true when the bouquet was made.
+bool CNeutrinoApp::createFavoritesBouquet()
+{
+	if (g_bouquetManager->existsUBouquet(DEFAULT_BQ_NAME_FAV, true) != -1)
+		return false;
+	g_bouquetManager->addBouquet(DEFAULT_BQ_NAME_FAV, true, true);
+	return true;
+}
+
+void CNeutrinoApp::ensureFavoritesBouquet()
+{
+	if (!g_bouquetManager)
+		return;
+	coreapi::editgate::BoxEdit edit;
+	if (!edit.take() || g_bouquetManager->rebuilding())
+	{
+		// Taken up at the top of the main loop.
+		favorites_missing = true;
+		return;
+	}
+	favorites_missing = false;
+	createFavoritesBouquet();
+}
+
+namespace
+{
+
+// A hold kept until the daemon has confirmed, and what is said once it has.
+struct BoxSettle
+{
+	coreapi::editgate::BoxEdit *edit;
+	unsigned after;
+};
+
+/* Held while a thread beside the main loop posts to the input the screens read
+   (postRebuild, postToScreens), while that input is published at the start, and
+   taken before it is deleted: a post under way is waited for, and one asked for
+   afterwards finds the program closing. Never taken down, as such a thread may
+   still ask for it while the program exits. */
+OpenThreads::Mutex &inputPostLock()
+{
+	static OpenThreads::Mutex *lock = new OpenThreads::Mutex();
+	return *lock;
+}
+
+/* The event the screens rebuild their lists on. A queue that is full takes it
+   once the screens have read from it, so it is offered again for a while. */
+void postRebuild()
+{
+	for (int tries = 0; tries < 50; tries++)
+	{
+		{
+			OpenThreads::ScopedLock<OpenThreads::Mutex> hold(inputPostLock());
+			if (coreapi::editgate::isClosing() || !g_RCInput)
+				return;
+			if (g_RCInput->postMsg(NeutrinoMessages::EVT_BOUQUETSCHANGED, 0))
+				return;
+		}
+		usleep(100 * 1000);
+	}
+	printf("[neutrino] the screens could not be told to rebuild their bouquet lists\n");
+}
+
+/* On a thread of its own, so that the screen goes on: the daemon answers a
+   save before it numbers the lists again, and a hold ends only once it has
+   answered a question sent after that, asked again where no answer came.
+   What the screen could not say while no answer had come is said now, before
+   the hold ends; nothing is said where the program closes meanwhile. */
+void *settleInBackground(void *arg)
+{
+	BoxSettle *job = static_cast<BoxSettle *>(arg);
+	if (coreapi::channelSource().settleCommands() == coreapi::Status::Ok
+	    && !coreapi::editgate::isClosing())
+	{
+		if (job->after & CNeutrinoApp::SETTLED_PUBLISH)
+			coreapi::channels::publishBouquetsChanged();
+		if (job->after & CNeutrinoApp::SETTLED_REBUILD)
+			postRebuild();
+	}
+	delete job->edit;
+	delete job;
+	coreapi::editgate::endSettling();
+	return NULL;
+}
+
+} // namespace
+
+bool CNeutrinoApp::postToScreens(neutrino_msg_t msg, neutrino_msg_data_t data)
+{
+	{
+		OpenThreads::ScopedLock<OpenThreads::Mutex> hold(inputPostLock());
+		if (g_RCInput && g_RCInput->postMsg(msg, data))
+			return true;
+	}
+	printf("[neutrino] message 0x%lx for the screens was dropped\n", (unsigned long) msg);
+	return false;
+}
+
+/* Takes over edit, which holds the gate, and gives it back once the daemon
+   has confirmed what was sent under it, after saying what after names. Until
+   then no new box edit is let in (coreapi::editgate::beginSettling). */
+void CNeutrinoApp::settleBoxEdit(coreapi::editgate::BoxEdit *edit, unsigned after)
+{
+	coreapi::editgate::beginSettling();
+	unstarted_settles.push_back(std::make_pair(edit, after));
+	startBoxSettles();
+}
+
+/* Each kept hold gets its thread. One that cannot be started stays held and is
+   tried again at the top of the main loop (finishBoxEdits): this thread runs
+   the screens and does not wait for the daemon in its place. */
+void CNeutrinoApp::startBoxSettles()
+{
+	while (!unstarted_settles.empty())
+	{
+		BoxSettle *job = new BoxSettle();
+		job->edit = unstarted_settles.front().first;
+		job->after = unstarted_settles.front().second;
+		pthread_t thread;
+		if (pthread_create(&thread, NULL, settleInBackground, job) != 0)
+		{
+			delete job;
+			return;
+		}
+		pthread_detach(thread);
+		unstarted_settles.erase(unstarted_settles.begin());
+	}
+}
+
+void CNeutrinoApp::keepUntilSettled(coreapi::editgate::BoxEdit &hold, unsigned after)
+{
+	coreapi::editgate::BoxEdit *kept = new coreapi::editgate::BoxEdit();
+	hold.handOver(*kept);
+	settleBoxEdit(kept, after);
+}
+
+bool CNeutrinoApp::saveBouquetsWhenFree()
+{
+	coreapi::editgate::BoxEdit *edit = new coreapi::editgate::BoxEdit();
+	if (!edit->take() || (g_bouquetManager && g_bouquetManager->rebuilding()))
+	{
+		/* Saved at the top of the main loop instead, with the settings that hold
+		   then: a value kept from here could be older than one set since. Its
+		   failure is logged there; the screen has nothing to say yet. */
+		delete edit;
+		queueChannelReload([]() -> bool {
+			if (!g_Zapit->saveBouquets())
+				printf("[neutrino] saving the bouquet files failed\n");
+			return true;
+		});
+		return true;
+	}
+	const bool saved = g_Zapit->saveBouquets();
+	settleBoxEdit(edit);
+	return saved;
+}
+
+void CNeutrinoApp::queueChannelReload(const std::function<bool()> &job)
+{
+	queued_reloads.push_back(job);
+}
+
+/* In order, each under a hold of its own, so that a writer over the network is
+   refused while it runs; held after it until the channel daemon has confirmed
+   what it sent (settleBoxEdit). Stops for this turn while the daemon still
+   reloads, while a writer holds the gate, or while a hold still waits for the
+   daemon's confirmation, and goes on at the next turn. */
+void CNeutrinoApp::runQueuedReloads()
+{
+	while (!queued_reloads.empty())
+	{
+		if (g_bouquetManager && g_bouquetManager->rebuilding())
+			return;
+		coreapi::editgate::BoxEdit *edit = new coreapi::editgate::BoxEdit();
+		if (!edit->take())
+		{
+			delete edit;
+			return;
+		}
+		const std::function<bool()> job = queued_reloads.front();
+		queued_reloads.erase(queued_reloads.begin());
+		if (job())
+			settleBoxEdit(edit);
+		else
+			delete edit;
+	}
+}
+
+/* At the top of the main loop, where no list and no editor is open: kept holds
+   whose thread could not be started get one, what the lists marked is saved
+   and their hold given back, the favourites bouquet a busy gate kept from
+   being made is made, and the queued reloads run. */
+void CNeutrinoApp::finishBoxEdits()
+{
+	startBoxSettles();
+	if (list_edits.held())
+	{
+		saveMarkedListEdits();
+		list_edits.giveBack();
+	}
+	/* One hold over making the bouquet and the lists built from it, so that no
+	   reload over the network comes in between. */
+	if (favorites_missing && g_bouquetManager)
+	{
+		coreapi::editgate::BoxEdit edit;
+		if (edit.take() && !g_bouquetManager->rebuilding())
+		{
+			favorites_missing = false;
+			if (createFavoritesBouquet())
+				channelsInit();
+		}
+	}
+	runQueuedReloads();
+}
+
 /* What waited for the string inputs to close, taken up in the order that keeps
    both a reload of the settings file and what was changed meanwhile: the
    reload first, so that it reads the file before anything is saved over it,
@@ -2999,7 +3498,7 @@ void CNeutrinoApp::InitZapper()
 	int tvmode = CZapit::getInstance()->getMode() & CZapitClient::MODE_TV;
 	lastChannelMode = tvmode ? g_settings.channel_mode : g_settings.channel_mode_radio;
 	mode = tvmode ? NeutrinoModes::mode_tv : NeutrinoModes::mode_radio;
-	lastMode = mode;
+	lastMode = mode.load();
 
 	SDTreloadChannels = false;
 	channelsInit();
@@ -3174,6 +3673,127 @@ static bool saveNeutrinoSettings()
 	return true;
 }
 
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
+/* What the television asks of the box over CEC. Called on the CEC thread, which
+   starts before the facade is set up and may still run while the program
+   closes, so it only hands the event to the main loop, through the post that
+   finds no input once the input is gone. */
+static void cecEvent(int event)
+{
+	CNeutrinoApp::postToScreens(NeutrinoMessages::EVT_HDMI_CEC_REQUEST, (neutrino_msg_data_t) event);
+}
+
+/* A request may have waited, behind a plugin among others, and the television
+   may have switched back to the box, gone to standby or come on since. */
+static bool cecRequestHolds(int event)
+{
+	if (videoDecoder->IsCECEventCurrent(event))
+		return true;
+	printf("[neutrino] CEC: the television's request (event %d) no longer holds\n", event);
+	return false;
+}
+
+/* Whether the box follows the television to standby. Asked when the request
+   comes and again when the standby it posted comes, which may have waited
+   meanwhile, held back by a bouquet editor among others. */
+static bool cecSleepFollowed()
+{
+	return g_settings.hdmi_cec_mode != VIDEO_HDMI_CEC_MODE_OFF && g_settings.hdmi_cec_sleep
+		&& cecRequestHolds(VIDEO_HDMI_CEC_EVENT_SLEEP);
+}
+
+/* The same on the main loop, which changes the CEC settings. Standby changes
+   the way the remote's power key makes it, the television kept as it is, as
+   it made the change itself. Going to standby is not refused while a plugin
+   runs, as a standby asked for through coreapi is: the television is off
+   already or shows another source. A compiled plugin holds the request until
+   it returns. A script's window hands it on at once but stays open, as the
+   bindings drop the answer that closes windows, and the standby comes with
+   the script's next read of its input. */
+static int cecRequest(int event)
+{
+	/* The device volume and mute go to began or stopped answering. First, as
+	   the link and the route follow the settings that reached libstb-hal,
+	   not the ones saved; leaving standby takes it up itself. */
+	if (event == VIDEO_HDMI_CEC_EVENT_AUDIO)
+	{
+		if (CNeutrinoApp::getInstance()->getMode() != NeutrinoModes::mode_standby)
+			CVolume::followCecAnswer(false);
+		return messages_return::handled;
+	}
+	if (g_settings.hdmi_cec_mode == VIDEO_HDMI_CEC_MODE_OFF)
+		return messages_return::handled;
+	switch (event)
+	{
+		case VIDEO_HDMI_CEC_EVENT_WAKEUP:
+		case VIDEO_HDMI_CEC_EVENT_POWER:
+			if (g_settings.hdmi_cec_wakeup && cecRequestHolds(event))
+			{
+				printf("[neutrino] CEC: the television asks to wake up (event %d)\n", event);
+				g_RCInput->postMsg(NeutrinoMessages::STANDBY_OFF, NeutrinoStandby::leave_tv);
+			}
+			break;
+		case VIDEO_HDMI_CEC_EVENT_SLEEP:
+			if (cecSleepFollowed())
+			{
+				printf("[neutrino] CEC: the television switched away or went to standby, going to standby\n");
+				// marked as the television's, so that the standby asks again
+				g_RCInput->postMsg(NeutrinoMessages::STANDBY_ON, NeutrinoStandby::tv_sleep);
+				// open windows close first, as for the power key
+				return messages_return::cancel_all | messages_return::handled;
+			}
+			break;
+		default:
+			break;
+	}
+	return messages_return::handled;
+}
+#endif
+
+/* Start progress (as in neutrino-tangos evo): a progress window over the start
+   logo, and one log line per step with the time since the start and the time
+   the previous step took, so a slow start shows where it spends the time. */
+class CBootProgress
+{
+	private:
+		CProgressWindow *window;
+		int64_t start_ms, step_ms;
+		std::string step_text;
+
+		void logStep(const char *next)
+		{
+			int64_t now = time_monotonic_ms();
+			if (!step_text.empty())
+				printf("[neutrino] boot: '%s' took %" PRId64 " ms\n", step_text.c_str(), now - step_ms);
+			if (next != NULL)
+				printf("[neutrino] boot: +%" PRId64 " ms %s\n", now - start_ms, next);
+			step_ms = now;
+			step_text = next != NULL ? next : "";
+		}
+
+	public:
+		CBootProgress(const std::string &title)
+		{
+			start_ms = step_ms = time_monotonic_ms();
+			window = new CProgressWindow(title);
+			window->enableShadow();
+			window->paint();
+		}
+		~CBootProgress()
+		{
+			logStep(NULL);
+			printf("[neutrino] boot: done after %" PRId64 " ms\n", time_monotonic_ms() - start_ms);
+			window->hide();
+			delete window;
+		}
+		void step(unsigned int prog, const char *text)
+		{
+			logStep(text);
+			window->showStatus(prog, 100, text);
+		}
+		void hide() { window->hide(); }
+};
+
 int CNeutrinoApp::run(int argc, char **argv)
 {
 	/* Drop any action file left over from a previous crashed run, so no stale
@@ -3250,14 +3870,11 @@ TIMER_START();
 	char start_text [100];
 	snprintf(start_text, sizeof(start_text), g_Locale->getText(LOCALE_NEUTRINO_STARTING), PACKAGE_NAME, PACKAGE_VERSION );
 	start_text[99] = '\0';
-	CHintBox * hintBox = new CHintBox(LOCALE_MESSAGEBOX_INFO, start_text);
+	CBootProgress *bootstatus = new CBootProgress(start_text);
+	bootstatus->step(5, "loading settings");
 
 	// show startlogo
-	bool startlogo = false;
-	if (!show_startwizard)
-		startlogo = true;
-	else
-		hintBox->paint();
+	bool startlogo = !show_startwizard;
 
 	CVFD::getInstance()->init(neutrinoFonts->fontDescr.filename.c_str(), neutrinoFonts->fontDescr.name.c_str());
 	CVFD::getInstance()->Clear();
@@ -3273,6 +3890,7 @@ TIMER_START();
 	CFileHelpers::getInstance()->removeDir(COVERDIR_TMP);
 	CFileHelpers::getInstance()->removeDir(LOGODIR_TMP);
 
+	bootstatus->step(10, "starting zapit");
 	/* set service manager options before starting zapit */
 	CServiceManager::getInstance()->KeepNumbers(g_settings.keep_channel_numbers);
 	//zapit start parameters
@@ -3293,6 +3911,7 @@ TIMER_START();
 	CZapit::getInstance()->GetConfig(zapitCfg);
 
 
+	bootstatus->step(30, "decoders");
 	g_videoSettings = new CVideoSettings;
 
 	/* CZapit::Start created both decoders above; the phase gives the audio, the
@@ -3300,6 +3919,10 @@ TIMER_START();
 	   screen did before, ahead of the small picture's place and the main picture
 	   going back to full screen. */
 	coreapi::runPhase(coreapi::ApplyPhase::Decoders);
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
+	// before the CEC link starts in the zapit phase
+	videoDecoder->SetCECEventCallback(cecEvent);
+#endif
 #if ENABLE_PIP
 	if (pipVideoDecoder[0] != NULL)
 		pipVideoDecoder[0]->Pig(pip_recalc_pos_x(g_settings.pip_x), pip_recalc_pos_y(g_settings.pip_y), g_settings.pip_width, g_settings.pip_height, g_settings.screen_width, g_settings.screen_height);
@@ -3312,8 +3935,15 @@ TIMER_START();
 	if (startlogo)
 		startlogo = frameBuffer->showFrame("start.jpg");
 
-	g_RCInput = new CRCInput();
+	bootstatus->step(40, "remote control");
+	{
+		CRCInput *input = new CRCInput();
+		// zapit's command thread runs already and may post to it (postToScreens)
+		OpenThreads::ScopedLock<OpenThreads::Mutex> hold(inputPostLock());
+		g_RCInput = input;
+	}
 
+	bootstatus->step(45, "zapit client");
 	InitZapitClient();
 	g_Zapit->setStandby(false);
 
@@ -3325,22 +3955,10 @@ TIMER_START();
 	coreapi::deferCec(init_cec_setting);
 	coreapi::runPhase(coreapi::ApplyPhase::Zapit);
 
+	bootstatus->step(50, "fast scan check");
 	CheckFastScan();
 
-	// dirty part of hw_caps - specify some details after zapit start
-	if (strcmp(g_info.hw_caps->boxname, "HD1") == 0)
-	{
-		// only SAT-HD1 has fan
-		if (!CFEManager::getInstance()->getFE(0)->hasSat())
-			g_info.hw_caps->has_fan = 0;
-	}
-	if (strcmp(g_info.hw_caps->boxname, "Neo") == 0)
-	{
-		// detecting Neo Twin by counting frontends
-		if (CFEManager::getInstance()->getFrontendCount() > 1)
-			strcpy(g_info.hw_caps->boxname, "Neo Twin");
-	}
-
+	bootstatus->step(55, "timerd");
 	//timer start
 	long timerd_signal = timer_wakeup;
 	pthread_create (&timer_thread, NULL, timerd_main_thread, (void *)&timerd_signal);
@@ -3354,6 +3972,7 @@ TIMER_START();
 
 	dvbsub_init();
 
+	bootstatus->step(60, "core api");
 	// Has to stay above every thread started below, because the facade aborts
 	// on a caller that finds no source installed, and refuses every settings
 	// read until the store is handed over.
@@ -3368,6 +3987,7 @@ TIMER_START();
 	CRCLock::getInstance();
 	coreapi::installRealInputDevice();
 	coreapi::installRealScreenshotSource();
+	coreapi::installRealHbbtvMedia();
 	coreapi::installRealLogoSource();
 	coreapi::installRealPluginSource();
 	coreapi::installRealRecordingSource();
@@ -3388,6 +4008,7 @@ TIMER_START();
 	// in them: the save writes that copy and not the member.
 	installOsdResolutionSource();
 
+	bootstatus->step(65, "web interface");
 #ifdef ENABLE_NI_WEB
 	/* First, because the file read below is the one this writes. A box with no
 	 * file of its own gets one here on every start until it has one: with the
@@ -3467,6 +4088,7 @@ TIMER_START();
 		printf("[neutrino] ni-web did not start, port %d\n", httpd::config().server.port);
 #endif
 
+	bootstatus->step(70, "streaming and EPG");
 	CStreamManager::getInstance()->Start();
 
 #ifndef DISABLE_SECTIONSD
@@ -3479,6 +4101,7 @@ TIMER_START();
 	// group that copes with the daemon being absent, and not dropped as never ready.
 	coreapi::runPhase(coreapi::ApplyPhase::Sectionsd);
 
+	bootstatus->step(75, "user interface");
 	g_RemoteControl = new CRemoteControl;
 	g_EpgData = new CEpgData;
 	InfoClock = CInfoClock::getInstance();
@@ -3490,6 +4113,7 @@ TIMER_START();
 	g_InfoViewer = new CInfoViewer;
 	g_EventList = new CEventList;
 
+	bootstatus->step(80, "CAM");
 	g_CamHandler = new CCAMMenuHandler();
 	g_CamHandler->init();
 
@@ -3503,6 +4127,7 @@ TIMER_START();
 	else if (! zapit_init)
 		DisplayErrorMessage(g_Locale->getText(LOCALE_ZAPIT_INIT_FAILED));
 
+	bootstatus->step(85, "mounts and plugins");
 #ifndef ASSUME_MDEV
 	mkdir("/media/sda1", 0755);
 	mkdir("/media/sdb1", 0755);
@@ -3519,6 +4144,7 @@ TIMER_START();
 	g_Plugins->setPluginDir(PLUGINDIR);
 	coreapi::runPhase(coreapi::ApplyPhase::Network);
 
+	bootstatus->step(90, "menus");
 	dprintf( DEBUG_NORMAL, "menue setup\n");
 	//init Menues
 	InitMenu();
@@ -3527,6 +4153,7 @@ TIMER_START();
 
 	InitSectiondClient();
 
+	bootstatus->step(95, "waiting for timerd");
 	/* wait until timerd is ready... */
 	int64_t timerd_wait = time_monotonic_ms();
 	while (timerd_signal >= 0) {
@@ -3558,7 +4185,7 @@ TIMER_START();
 #endif
 
 	if (show_startwizard) {
-		hintBox->hide();
+		bootstatus->hide();
 		CStartUpWizard startwizard;
 		startwizard.exec(NULL, "");
 	}
@@ -3567,12 +4194,11 @@ TIMER_START();
 	if (startlogo)
 	{
 		startlogo = false;
-		sleep(3);
 		frameBuffer->stopFrame();
 	}
 
 	if(loadSettingsErg) {
-		hintBox->hide();
+		bootstatus->hide();
 		dprintf(DEBUG_INFO, "config file or options missing\n");
 		ShowHint(LOCALE_MESSAGEBOX_INFO, loadSettingsErg ==  1 ? g_Locale->getText(LOCALE_SETTINGS_NOCONFFILE)
 				: g_Locale->getText(LOCALE_SETTINGS_MISSINGOPTIONSCONFFILE));
@@ -3580,10 +4206,10 @@ TIMER_START();
 		saveSetup(NEUTRINO_SETTINGS_FILE);
 	}
 
+	bootstatus->step(100, "zapping");
 	InitZapper();
 
-	hintBox->hide(); // InitZapper also displays a hintbox
-	delete hintBox;
+	delete bootstatus; // InitZapper also displays a hintbox
 
 	cCA::GetInstance()->Ready(true);
 	//InitZapper();
@@ -3607,8 +4233,8 @@ TIMER_START();
 	CFileHelpers::createDir(LOCALEDIR_VAR);
 	CFileHelpers::createDir(THEMESDIR_VAR);
 	CFileHelpers::createDir(PLUGINDIR_VAR);
-	CFileHelpers::createDir(LUAPLUGINDIR_VAR);
-	CFileHelpers::createDir(PYTHONPLUGINDIR_VAR);
+	CFileHelpers::createDir(LUACLIENTSCRIPTDIR_VAR);
+	CFileHelpers::createDir(PYCLIENTSCRIPTDIR_VAR);
 	CFileHelpers::createDir(WEBRADIODIR_VAR);
 	CFileHelpers::createDir(WEBTVDIR_VAR);
 	CFileHelpers::createDir(PUBLIC_HTTPDDIR);
@@ -3621,8 +4247,7 @@ TIMER_STOP("################################## after all #######################
 	// Last of all, as before: the checks reach out over the network.
 	coreapi::startUpdateChecks();
 
-	xmltv_xml_readepg();
-	xmltv_xml_auto_readepg();
+	xmltv_readepg_delayed();
 
 #if ENABLE_PIP && (BOXMODEL_HD51 || BOXMODEL_BRE2ZE4K || BOXMODEL_H7 || BOXMODEL_E4HDULTRA || BOXMODEL_PROTEK4K)
 	if (g_info.hw_caps->can_pip)
@@ -3713,8 +4338,8 @@ void CNeutrinoApp::RealRun()
 	CPythonServer *pyServer = CPythonServer::getInstance();
 #endif
 	g_Plugins->startPlugin("startup");
-	if (!g_Plugins->getScriptOutput().empty()) {
-		ShowMsg(LOCALE_PLUGINS_RESULT, g_Plugins->getScriptOutput(), CMsgBox::mbrBack, CMsgBox::mbBack, NEUTRINO_ICON_SHELL);
+	if (!g_Plugins->getShellOutput().empty()) {
+		ShowMsg(LOCALE_PLUGINS_RESULT, g_Plugins->getShellOutput(), CMsgBox::mbrBack, CMsgBox::mbBack, NEUTRINO_ICON_SHELL);
 	}
 	g_RCInput->clearRCMsg();
 
@@ -3724,9 +4349,28 @@ void CNeutrinoApp::RealRun()
 		setupWaitingFonts();
 		/* What waited for the string inputs, taken up here if nothing took
 		   it up before, where no screen of this loop is open, and before
-		   luaclient scripts are let in. */
+		   client scripts (luaclient and pyclient) are let in. */
 		if (!CStringInputOpen::any())
 			carryWaitingSettings();
+		/* Back at the top, with no screen open: what a screen drew from
+		   the plugin list is gone with the screen. Taken up before UnBlock
+		   lets client scripts (luaclient and pyclient) in: from there until
+		   Block a script runs on a thread of its own, reads the remote and
+		   paints, and a player a shift opens would run beside it for as
+		   long as the shift is watched. */
+		if (plugins_reload_pending) {
+			plugins_reload_pending = false;
+			if (g_Plugins)
+				g_Plugins->loadPlugins();
+		}
+		/* And a shift asked for meanwhile, judged by the mode as it is now. */
+		if (timeshift_pending) {
+			timeshift_pending = false;
+			startAskedTimeshift();
+		}
+		/* A bouquet edit of the lists ends here at the latest, where no
+		   screen is open; before UnBlock, so a script finds it ended. */
+		finishBoxEdits();
 #ifdef ENABLE_LUA
 		luaServer->UnBlock();
 #endif
@@ -3734,14 +4378,21 @@ void CNeutrinoApp::RealRun()
 		pyServer->UnBlock();
 #endif
 		g_RCInput->getMsg(&msg, &data, 100, ((g_settings.mode_left_right_key_tv == SNeutrinoSettings::VOLUME) && (g_RemoteControl->subChannels.size() < 1)) ? true : false);	// 10 secs..
+		/* Each server takes back what its UnBlock gave, whether or not
+		   the other one ran a script: a turn left open lets that server's
+		   next script run beside this loop. The message a script's run
+		   held back is posted again once, by the first of them that ran
+		   one, so the second is handed a timeout in its place. */
+		bool script_ran = false;
 #ifdef ENABLE_LUA
-		if (luaServer->Block(msg, data))
-			continue;
+		script_ran = luaServer->Block(msg, data);
 #endif
 #ifdef ENABLE_PYTHON
-		if (pyServer->Block(msg, data))
-			continue;
+		if (pyServer->Block(script_ran ? (neutrino_msg_t) CRCInput::RC_timeout : msg, data))
+			script_ran = true;
 #endif
+		if (script_ran)
+			continue;
 
 		if (msg <= CRCInput::RC_MaxRC)
 			CScreenSaver::getInstance()->resetIdleTime();
@@ -3896,7 +4547,7 @@ void CNeutrinoApp::RealRun()
 						StartPip(CZapit::getInstance()->GetCurrentChannelID());
 				}
 			}
-#if !HAVE_CST_HARDWARE && !HAVE_GENERIC_HARDWARE
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 			else if ((msg == (neutrino_msg_t) g_settings.key_pip_close_avinput) && ((g_info.hw_caps->has_SCART_input) || (g_info.hw_caps->has_HDMI_input)) && g_info.hw_caps->can_pip) {
 				int boxmode = getBoxMode();
 				if (boxmode > -1 && boxmode != 12)
@@ -4076,8 +4727,11 @@ void CNeutrinoApp::RealRun()
 					CVFD::getInstance()->setMode(CVFD::MODE_TVRADIO);
 				}
 
-				if (msg != CRCInput::RC_timeout)
+				if (msg != CRCInput::RC_timeout) {
+					top_level_msg = true;
 					handleMsg(msg, data);
+					top_level_msg = false;
+				}
 			}
 		}
 		else {
@@ -4089,11 +4743,40 @@ void CNeutrinoApp::RealRun()
 				}
 			}
 			else {
-				if (msg != CRCInput::RC_timeout)
+				if (msg != CRCInput::RC_timeout) {
+					top_level_msg = true;
 					handleMsg(msg, data);
+					top_level_msg = false;
+				}
 			}
 		}
 	}
+}
+
+/* The modes a shift asked for over the wire starts in: a channel or a web
+   channel on the screen. In standby a shift would tune, record and open the
+   player behind the standby's back. */
+static bool showsProgramme(int m)
+{
+	return m == NeutrinoModes::mode_tv || m == NeutrinoModes::mode_radio ||
+	       m == NeutrinoModes::mode_webtv || m == NeutrinoModes::mode_webradio;
+}
+
+// A shift asked for over the wire, from the main loop: only in a mode that shows a programme.
+void CNeutrinoApp::startAskedTimeshift()
+{
+	if (!showsProgramme(mode)) {
+		INFO("timeshift asked for in mode %s, not started", neutrinoMode_to_string(mode));
+		return;
+	}
+	/* The same act as the timeshift key. Writing the file alone leaves the
+	   picture on live, which is a recording and not a shift. No player
+	   where there is no live picture, and none on top of one playing. */
+	if (g_RemoteControl->is_video_started && !CMoviePlayerGui::getInstance().Playing())
+		CRecordManager::getInstance()->StartTimeshift();
+	else if (!CRecordManager::getInstance()->TimeshiftRunning())
+		CRecordManager::getInstance()->StartAutoRecord(true);
+	autoshift = CRecordManager::getInstance()->TimeshiftOnly();
 }
 
 int CNeutrinoApp::showChannelList(const neutrino_msg_t _msg, bool from_menu)
@@ -4184,73 +4867,7 @@ _repeat:
 		nNewChannel = bouquetList->exec(true);
 		goto _repeat;
 	}
-	if (channels_changed || favorites_changed || bouquets_changed || channels_init) {
-		neutrino_locale_t loc = channels_init ? LOCALE_SERVICEMENU_RELOAD_HINT : LOCALE_BOUQUETEDITOR_SAVINGCHANGES;
-		CHintBox hintBox(LOCALE_MESSAGEBOX_INFO, g_Locale->getText(loc));
-		hintBox.paint();
-
-		bool saved = true;
-
-		if (favorites_changed) {
-			saved = g_bouquetManager->saveUBouquets();
-			if (!saved)
-				printf("[neutrino] saving the user bouquets failed\n");
-			if (!channels_init)
-				CEpgScan::getInstance()->ConfigureEIT();
-		}
-
-		if (channels_changed)
-			CServiceManager::getInstance()->SaveServices(true);
-
-		/* Asked even after the user bouquets failed, because the two files
-		   hold different lists and the one that can still be written should
-		   be. */
-		if (bouquets_changed && !g_bouquetManager->saveBouquets())
-		{
-			saved = false;
-			printf("[neutrino] saving the bouquets failed\n");
-		}
-
-		if (channels_init) {
-			g_bouquetManager->renumServices();
-			channelsInit(/*true*/);
-		}
-
-		/* Read before the four are put down, and only the three of them that
-		   move a channel between bouquets or renumber what is drawn: a channel
-		   renamed or locked is a change to that channel and not to any list
-		   holding it. */
-		const bool bouquets_touched = favorites_changed || bouquets_changed || channels_init;
-
-		favorites_changed = false;
-		channels_changed = false;
-		bouquets_changed = false;
-		channels_init = false;
-
-		t_channel_id live_channel_id = channelList->getActiveChannel_ChannelID();
-		if(!live_channel_id)
-			live_channel_id = CZapit::getInstance()->GetCurrentChannelID();
-		adjustToChannelID(live_channel_id);//FIXME what if deleted ?
-
-		/* This is where a list edited from the channel list or the bouquet
-		   list is finished, and a page over the network holding that list has
-		   no other way to learn of it. Still under the box that says it is
-		   saving, because it waits for the channel stack, and ahead of the
-		   message below, which stands until the viewer takes it away. */
-		if (bouquets_touched)
-			(void) coreapi::channels::announceBouquetsChanged();
-
-		hintBox.hide();
-
-		/* The one place the screen waits for the bouquet files, so the one
-		   place that can say they were not written. The lists the viewer just
-		   edited are in memory and stay usable; what is gone is the next
-		   start, which reads the file that was there before. Said after the
-		   box saying it is saving has gone, so that the two are not on the
-		   screen at once. */
-		if (!saved)
-			DisplayErrorMessage(g_Locale->getText(LOCALE_BOUQUETEDITOR_SAVEFAILED));
-	}
+	saveMarkedListEdits();
 
 	channelList_painted = false;
 
@@ -4348,8 +4965,9 @@ void CNeutrinoApp::cancelDeferredDeepStandby(void)
 // Public: the web API refuses a zap by the same rule.
 bool CNeutrinoApp::zapPossible(const t_channel_id channel_id)
 {
-	return (recordingstatus == 0) || CRecordManager::getInstance()->TimeshiftOnly() ||
-		(channelList && channelList->SameTP(channel_id));
+	if (recordingstatus == 0 || CRecordManager::getInstance()->TimeshiftOnly())
+		return true;
+	return activeList >= 0 && CChannelList::SameTPWhileRecording(channel_id);
 }
 
 /* Waking zaps to standby_channel_id, so pointing it at the target makes it one
@@ -4501,7 +5119,7 @@ coreapi::Status coreapi::boxPlugins(coreapi::PluginList &out)
 			case CPlugins::P_TYPE_DISABLED: one.kind = coreapi::PluginKind::Disabled; break;
 			case CPlugins::P_TYPE_GAME:     one.kind = coreapi::PluginKind::Game; break;
 			case CPlugins::P_TYPE_TOOL:     one.kind = coreapi::PluginKind::Tool; break;
-			case CPlugins::P_TYPE_SCRIPT:   one.kind = coreapi::PluginKind::Script; break;
+			case CPlugins::P_TYPE_SHELL:    one.kind = coreapi::PluginKind::Shell; break;
 			case CPlugins::P_TYPE_LUA:      one.kind = coreapi::PluginKind::Lua; break;
 			case CPlugins::P_TYPE_PYTHON:   one.kind = coreapi::PluginKind::Python; break;
 			default:                        one.kind = coreapi::PluginKind::Unknown; break;
@@ -4513,6 +5131,13 @@ coreapi::Status coreapi::boxPlugins(coreapi::PluginList &out)
 		out.push_back(one);
 	}
 	return coreapi::Status::Ok;
+}
+
+// Whether one of them runs: the count the start guard keeps, read without the
+// list's lock, as it is an atomic of its own
+bool coreapi::boxPluginRunning()
+{
+	return g_Plugins != NULL && g_Plugins->isRunning();
 }
 
 /* The same again, for what the box is recording: what holds it is a class this
@@ -4554,8 +5179,92 @@ coreapi::Status coreapi::boxRecordings(coreapi::RecordingList &out)
 	return coreapi::Status::Ok;
 }
 
+/* The XMLTV guide is read this long after start, wake-up or the start of a
+   web channel: a web channel fills its buffer in this time, and the download
+   and parsing of a large guide starve it on a slow box (HD1). */
+#define XMLTV_READ_DELAY_SEC 25
+/* A read put off by web channels started one after another happens this
+   long after it was asked for at the latest. */
+#define XMLTV_READ_MAX_DELAY_SEC 90
+/* A delay timer that has not come this long after it was due is lost. */
+#define XMLTV_TIMER_LOST_SEC 2
+
+void CNeutrinoApp::xmltv_arm_timer(int sec)
+{
+	if (xmltv_delay_timer)
+		g_RCInput->killTimer(xmltv_delay_timer);
+	if (sec < 1)
+		sec = 1;
+	xmltv_delay_timer = g_RCInput->addTimer((uint64_t)sec * 1000 * 1000, true);
+	xmltv_delay_due = time_monotonic() + sec;
+}
+
+/* A message loop that does not pass timers on (file playback) can take the
+   event of the delay timer, and the read would wait for good. A timer that
+   has not come a little after it was due is taken as lost and dropped: a
+   read asked for now then gets a timer of its own, and the hourly read goes
+   ahead. Taking a timer that is only late for lost costs a new timer or a
+   read now, no read. Returns whether it dropped one. */
+bool CNeutrinoApp::xmltv_drop_lost_timer(time_t now)
+{
+	if (!xmltv_delay_timer || now <= xmltv_delay_due + XMLTV_TIMER_LOST_SEC)
+		return false;
+	g_RCInput->killTimer(xmltv_delay_timer);
+	printf("[xmltv] timer of the delayed epg read lost, dropped\n");
+	return true;
+}
+
+void CNeutrinoApp::xmltv_readepg_delayed(int delay)
+{
+	if (!g_RCInput) {
+		xmltv_xml_readepg();
+		xmltv_xml_auto_readepg();
+		return;
+	}
+	if (delay < 0)
+		delay = XMLTV_READ_DELAY_SEC;
+	/* The channel of the start or wake-up starts now: the read waits its
+	   full delay, also where an older request still waited. */
+	xmltv_delay_deadline = time_monotonic() + XMLTV_READ_MAX_DELAY_SEC;
+	int sec = std::min(delay, XMLTV_READ_MAX_DELAY_SEC);
+	xmltv_arm_timer(sec);
+	printf("[xmltv] epg read in %d s (at the latest in %d s)\n", sec, XMLTV_READ_MAX_DELAY_SEC);
+}
+
+/* A web channel started: a read still waiting is put off again, as far as
+   its deadline allows. One under way cannot be stopped from here. */
+void CNeutrinoApp::xmltv_webtv_started()
+{
+	time_t now = time_monotonic();
+	xmltv_last_webtv_start = now;
+	if (!xmltv_delay_timer || !g_RCInput)
+		return;
+	if (xmltv_drop_lost_timer(now)) {
+		/* the read it stood for never happened */
+		xmltv_readepg_delayed();
+		return;
+	}
+	int left = (int)(xmltv_delay_deadline - now);
+	if (left <= 0)
+		return;
+	int sec = std::min(XMLTV_READ_DELAY_SEC, left);
+	xmltv_arm_timer(sec);
+	printf("[xmltv] web channel started, epg read put off to %d s\n", sec);
+}
+
 int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 {
+	/* Whether this came straight from the main loop, taken first and cleared,
+	   so a screen opened below that passes a message on reads false. */
+	const bool at_top_level = top_level_msg;
+	top_level_msg = false;
+
+	/* Kept for later while a SystemMsgHold lives: cancel_all closes the window
+	   that read it, and the ones below close before they read again. Ahead of
+	   publishing, which would announce a change of mode that has not run. */
+	if (held_msgs.hold(_msg, data))
+		return messages_return::cancel_all | messages_return::handled;
+
 	/* Ahead of everything below, because the branches that follow return early
 	   and free the payload as they go. */
 	coreapi::publishFromMessage(_msg, data);
@@ -4566,6 +5275,8 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 	if(msg == NeutrinoMessages::EVT_WEBTV_RESTART) {
 		t_channel_id chid = *(t_channel_id *) data;
 		printf("EVT_WEBTV_RESTART: %" PRIx64 "\n", chid);
+		if (mode == NeutrinoModes::mode_webtv || mode == NeutrinoModes::mode_webradio)
+			xmltv_webtv_started();
 		if (mode != NeutrinoModes::mode_webtv && mode != NeutrinoModes::mode_webradio) {
 			delete [] (unsigned char*) data;
 		} else if (CMoviePlayerGui::getInstance().RestartLastWebtv(chid)) {
@@ -4587,6 +5298,7 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		if (mode == NeutrinoModes::mode_standby) {
 			delete [] (unsigned char*) data;
 		} else {
+			xmltv_webtv_started();
 			CZapitChannel * cc = CZapit::getInstance()->GetCurrentChannel();
 			if (cc && (chid == cc->getChannelID())) {
 				/* Four places post this event: zapit's same-channel stop
@@ -4704,20 +5416,37 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 			tryDeferredDeepStandby();
 			return messages_return::handled;
 		}
+		if(xmltv_delay_timer && data == xmltv_delay_timer) {
+			xmltv_delay_timer = 0;
+			/* As the hourly read: in standby only where the EPG scan
+			   runs in standby. Waking asks for the read again. */
+			if (mode == NeutrinoModes::mode_standby && !(g_settings.epg_scan_mode & EPG_SCAN_MODE_STANDBY)) {
+				printf("[xmltv] delayed epg read skipped in standby\n");
+				return messages_return::handled;
+			}
+			printf("[xmltv] delayed epg read\n");
+			xmltv_xml_readepg();
+			xmltv_xml_auto_readepg();
+			return messages_return::handled;
+		}
 		if(webchannels_retry_timer && data == webchannels_retry_timer) {
 			webchannels_retry_timer = 0;
-			/* an intervening reload may have fixed the sources already */
-			if (g_bouquetManager && g_bouquetManager->getWebchannelsFailedDownloads() > 0) {
+			queueChannelReload([this]() -> bool {
+				/* An intervening reload may have fixed the sources already;
+				   asked when the job runs, which may be later. */
+				if (!g_bouquetManager || g_bouquetManager->getWebchannelsFailedDownloads() == 0)
+					return false;
 				g_bouquetManager->setWebchannelsReloadReason("boot_retry");
 				g_Zapit->reinitChannels();
 				/* The guide too, as the reload from the settings does: the
 				   lists that failed at boot are where the XMLTV sources of
 				   their channels are named (tvg-url, xmltv=), so the read at
 				   boot had none of them, and a network that was not up then
-				   failed the sources named by hand as well. */
-				xmltv_xml_readepg();
-				xmltv_xml_auto_readepg();
-			}
+				   failed the sources named by hand as well. Through the
+				   delay, as at boot: a web channel may be starting now. */
+				xmltv_readepg_delayed();
+				return true;
+			});
 			return messages_return::handled;
 		}
 	}
@@ -4756,6 +5485,11 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 	if( msg == CRCInput::RC_ok || msg == (neutrino_msg_t) g_settings.key_zaphistory || msg == (neutrino_msg_t) g_settings.key_current_transponder
 			|| (!g_InfoViewer->getSwitchMode() && CNeutrinoApp::getInstance()->listModeKey(msg))) {
 		if( (mode == NeutrinoModes::mode_tv) || (mode == NeutrinoModes::mode_radio) || (mode == NeutrinoModes::mode_ts) || (mode == NeutrinoModes::mode_webtv) || (mode == NeutrinoModes::mode_webradio)) {
+			/* not over the bouquet editors, also for a key a window over them
+			   hands on: the list reads without asking systemMsgWaiting(),
+			   and zaps in the lists they change */
+			if (held_msgs.active())
+				return messages_return::handled;
 			// reset displaymode and descmode of channellist
 			g_settings.channellist_displaymode = DISPLAY_MODE_NOW;
 			g_settings.channellist_descmode = false;
@@ -4866,16 +5600,22 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 #endif
 		}
 		else {
+			// to the device only while it answers
+			CVolume::followCecAnswer(false);
 			//mute
 			g_audioMute->AudioMute(!current_muted, true);
 		}
 		return messages_return::handled;
 	}
 	else if( msg == CRCInput::RC_mute_on ) {
+		if (mode != NeutrinoModes::mode_standby)
+			CVolume::followCecAnswer(false);
 		g_audioMute->AudioMute(true, true);
 		return messages_return::handled;
 	}
 	else if( msg == CRCInput::RC_mute_off ) {
+		if (mode != NeutrinoModes::mode_standby)
+			CVolume::followCecAnswer(false);
 		g_audioMute->AudioMute(false, true);
 		return messages_return::handled;
 	}
@@ -4902,6 +5642,9 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		return messages_return::handled;
 	}
 	else if( msg == (neutrino_msg_t) g_settings.key_sleep ) {
+		// not over the bouquet editors: its input reads without asking systemMsgWaiting()
+		if (held_msgs.active())
+			return messages_return::handled;
 		CSleepTimerWidget *sleepTimer = new CSleepTimerWidget;
 		sleepTimer->exec(NULL, "");
 		delete sleepTimer;
@@ -4958,6 +5701,20 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		t_channel_id live_channel_id = CZapit::getInstance()->GetCurrentChannelID();
 		adjustToChannelID(live_channel_id);//FIXME what if deleted ?
 		return messages_return::handled;
+	}
+	else if (msg == NeutrinoMessages::EVT_SET_VIDEO_SYSTEM) {
+		COsdHelpers::getInstance()->setVideoSystem((int) data);
+		COsdHelpers::getInstance()->changeOsdResolution(0, true);
+		g_settings_video_Mode((int) data);
+		coreapi::forgetSentVideo(coreapi::VideoSent::System);
+		return messages_return::handled;
+	}
+	else if (msg == NeutrinoMessages::EVT_SET_OSD_RES) {
+		COsdHelpers::getInstance()->changeOsdResolution((uint32_t) data);
+		return messages_return::handled;
+	}
+	else if (msg == NeutrinoMessages::EVT_ADZAP) {
+		return CAdZapMenu::handleMsg(msg, data);
 	}
 	else if( msg == NeutrinoMessages::EVT_RECORDMODE ) {
 		/* sent by rcinput, when got msg from zapit about record activated/deactivated */
@@ -5049,14 +5806,34 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		return messages_return::handled;
 	}
 	else if (msg == NeutrinoMessages::EVT_START_TIMESHIFT) {
-		/* The same act as the timeshift key. Writing the file alone leaves the
-		   picture on live, which is a recording and not a shift. No player
-		   where there is no live picture, and none on top of one playing. */
-		if (g_RemoteControl->is_video_started && !CMoviePlayerGui::getInstance().Playing())
-			CRecordManager::getInstance()->StartTimeshift();
-		else if (!CRecordManager::getInstance()->TimeshiftRunning())
-			CRecordManager::getInstance()->StartAutoRecord(true);
-		autoshift = CRecordManager::getInstance()->TimeshiftOnly();
+		/* Where the timeshift key works: from the main loop, with no screen
+		   open that the player would open on top of. Asked for while one is
+		   open - the infobar after a zap, a menu, the guide - the shift waits
+		   until the screens are closed, as the key does when the infobar
+		   hands it on; the caller was told the request was taken. */
+		if (!at_top_level) {
+			/* A second request while a shift is being watched is not noted:
+			   it would start another one once that player closed. Asked of
+			   the player, which knows, and not of the recordings: a shift
+			   can play a recording that is no buffer, and a buffer running
+			   without a player is one a later start may use. */
+			if (CMoviePlayerGui::getInstance().timeshift) {
+				INFO("timeshift asked for while one is being watched, nothing to start");
+				return messages_return::handled;
+			}
+			/* Noted only where it could start once the screens are closed. Under
+			   a file the movie player plays, the audio player or the picture
+			   viewer it would start long after it was asked for, once that has
+			   ended. */
+			if (!showsProgramme(mode)) {
+				INFO("timeshift asked for in mode %s, nothing to start", neutrinoMode_to_string(mode));
+				return messages_return::handled;
+			}
+			INFO("timeshift asked for with a screen open, starting it once the screens are closed");
+			timeshift_pending = true;
+			return messages_return::handled;
+		}
+		startAskedTimeshift();
 		return messages_return::handled;
 	}
 	else if (msg == NeutrinoMessages::EVT_STOP_TIMESHIFT) {
@@ -5065,6 +5842,8 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		   it the end of shifting rather than the end of one file. */
 		CRecordManager::getInstance()->StopAutoRecord();
 		autoshift = CRecordManager::getInstance()->TimeshiftOnly();
+		// and a shift still waiting for the screens to close is called off
+		timeshift_pending = false;
 		return messages_return::handled;
 	}
 	else if (msg == NeutrinoMessages::EVT_STREAM_START) {
@@ -5105,7 +5884,9 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 			// Before the current channel test, which means nothing in standby.
 			bool woken = (mode == NeutrinoModes::mode_standby) && wakeOnto(channel_id, isTVMode);
 
-			if (!woken && channel_id != CZapit::getInstance()->GetCurrentChannelID()) {
+			/* The live channel is zapped to again while a stream holds its
+			   frontend on another transponder. */
+			if (!woken && (channel_id != CZapit::getInstance()->GetCurrentChannelID() || CZapit::getInstance()->LiveDisplaced())) {
 				dvbsub_stop();
 
 				if ((!isTVMode) && (mode != NeutrinoModes::mode_radio) && (mode != NeutrinoModes::mode_webradio)) {
@@ -5254,8 +6035,12 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		return messages_return::handled;
 	}
 	else if( msg == NeutrinoMessages::STANDBY_ON ) {
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
+		if (data == NeutrinoStandby::tv_sleep && !cecSleepFollowed())
+			return messages_return::handled;
+#endif
 		if( mode != NeutrinoModes::mode_standby ) {
-			standbyMode( true, false, data == NeutrinoStandby::leave_tv );
+			standbyMode( true, false, data == NeutrinoStandby::leave_tv || data == NeutrinoStandby::tv_sleep );
 		}
 		g_RCInput->clearRCMsg();
 		return messages_return::handled;
@@ -5326,6 +6111,38 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		delete[] (unsigned char*) data;
 		return messages_return::handled;
 	}
+	else if (msg == NeutrinoMessages::EVT_API_MESSAGE) {
+		/* Laid out by coreapi::osd::message() and checked by the input driver: a
+		   kind byte, the message's number, then the sender and the text, each
+		   ending in a zero byte. The text is shown as written, with the box's own
+		   timeouts, under a heading that names the AI client's connection or the
+		   box's own heading. A message that is no longer the one waiting is not
+		   shown: its wait ran out and another took its place. */
+		const char *body = (const char *) data;
+		const bool box = body[0] == 1;
+		uint32_t id;
+		memcpy(&id, body + 1, sizeof(id));
+		const char *from = body + 1 + sizeof(id);
+		const char *text = from + strlen(from) + 1;
+		const bool took = coreapi::osd::takeMessage(id);
+		if (took && mode != NeutrinoModes::mode_avinput && mode != NeutrinoModes::mode_standby) {
+			std::string caption = g_Locale->getText(LOCALE_MESSAGEBOX_INFO);
+			if (*from) {
+				caption = g_Locale->getText(LOCALE_MESSAGEBOX_FROM);
+				str_replace("%s", from, caption);
+			}
+			if (box)
+				ShowMsg(caption, std::string(text), CMsgBox::mbrBack, CMsgBox::mbBack, NEUTRINO_ICON_INFO, 500, DEFAULT_TIMEOUT);
+			else
+				ShowHint(caption.c_str(), text, 0, DEFAULT_TIMEOUT);
+		}
+		delete[] (unsigned char*) data;
+		/* Gone from the screen, or taken up and not shown: the next one may come. One
+		   not taken up is not this handler's to free; it may be on the screen already. */
+		if (took)
+			coreapi::osd::messageGone(id);
+		return messages_return::handled;
+	}
 	else if (msg == NeutrinoMessages::EVT_RECORDING_ENDED) {
 		/* FIXME TODO, when/if needed, monitor record status somewhere
 		 * and report possible error to user if any with this message ?
@@ -5379,25 +6196,25 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 				standbyMode( true );
 		}
 		if((data & NeutrinoModes::mode_mask)== NeutrinoModes::mode_upnp) {
-			lastMode=mode;
+			lastMode=mode.load();
 			mode=NeutrinoModes::mode_upnp;
 		}
 		if((data & NeutrinoModes::mode_mask)== NeutrinoModes::mode_audio) {
-			lastMode=mode;
+			lastMode=mode.load();
 			mode=NeutrinoModes::mode_audio;
 		}
 		if((data & NeutrinoModes::mode_mask)== NeutrinoModes::mode_pic) {
-			lastMode=mode;
+			lastMode=mode.load();
 			mode=NeutrinoModes::mode_pic;
 		}
 		if((data & NeutrinoModes::mode_mask)== NeutrinoModes::mode_ts) {
 			if(mode == NeutrinoModes::mode_radio)
 				frameBuffer->stopFrame();
-			lastMode=mode;
+			lastMode=mode.load();
 			mode=NeutrinoModes::mode_ts;
 		}
 		if((data & NeutrinoModes::mode_mask)== NeutrinoModes::mode_webtv || (data & NeutrinoModes::mode_mask)== NeutrinoModes::mode_webradio) {
-			lastMode=mode;
+			lastMode=mode.load();
 			if ((data & NeutrinoModes::mode_mask) == NeutrinoModes::mode_webtv)
 				mode=NeutrinoModes::mode_webtv;
 			else
@@ -5429,10 +6246,30 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 			AVInputMode( false );
 		}
 	}
+	else if (msg == NeutrinoMessages::EVT_SI_FINISHED) {
+		/* The answer to a guide write whose wait was cut short by a wake
+		   (saveEpg): nothing waits for it any more. Answered unhandled, it
+		   closed the infobar the wake had just put up. */
+		return messages_return::handled;
+	}
+	else if (msg == NeutrinoMessages::EVT_TIMERLIST_CHANGED) {
+		/* Registered so the web side hears of timer changes (published at the
+		   top of this function); for the screens it is nothing to act on.
+		   Answered unhandled, it closed the infobar and every hint box that
+		   was up whenever a timer was added, fired or cleaned up. */
+		return messages_return::handled;
+	}
 	else if (msg == NeutrinoMessages::EVT_RELOAD_PLUGINS) {
 		/* Here and not at whatever asked for it: the list this rebuilds is the
 		   one the screens draw from, and the screens are drawn from this
-		   thread. */
+		   thread. And only from the main loop: passed on by a screen that is
+		   open, the plugin list or a menu drawn from it, the rebuild would pull
+		   the entries out from under it, so it waits until the screens are
+		   closed. */
+		if (!at_top_level) {
+			plugins_reload_pending = true;
+			return messages_return::handled;
+		}
 		if (g_Plugins)
 			g_Plugins->loadPlugins();
 		return messages_return::handled;
@@ -5444,8 +6281,8 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		 * nested like that can hang the box, so the request is dropped. */
 		if (!g_Plugins->startPluginIfIdle((const char *)data))
 			printf("[neutrino] plugin %s not started: another plugin is running\n", (const char *)data);
-		else if (!g_Plugins->getScriptOutput().empty()) {
-			ShowMsg(LOCALE_PLUGINS_RESULT, g_Plugins->getScriptOutput(), CMsgBox::mbrBack,CMsgBox::mbBack,NEUTRINO_ICON_SHELL);
+		else if (!g_Plugins->getShellOutput().empty()) {
+			ShowMsg(LOCALE_PLUGINS_RESULT, g_Plugins->getShellOutput(), CMsgBox::mbrBack,CMsgBox::mbBack,NEUTRINO_ICON_SHELL);
 		}
 
 		delete[] (unsigned char*) data;
@@ -5500,6 +6337,11 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 //		ShowHint(LOCALE_MESSAGEBOX_INFO, g_Locale->getText(LOCALE_EXTRA_ZAPIT_SDT_CHANGED),
 //				CMsgBox::mbrBack,CMsgBox::mbBack, NEUTRINO_ICON_INFO);
 	}
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
+	else if (msg == NeutrinoMessages::EVT_HDMI_CEC_REQUEST) {
+		return cecRequest((int) data);
+	}
+#endif
 	else if (msg == NeutrinoMessages::EVT_SET_MUTE) {
 		g_audioMute->AudioMute((int)data, true);
 		return messages_return::handled;
@@ -5516,6 +6358,19 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		if (mode == NeutrinoModes::mode_standby && !(g_settings.epg_scan_mode & EPG_SCAN_MODE_STANDBY))
 			return messages_return::handled;
 		printf("CNeutrinoApp::handleMsg: reload xmltv epg\n");
+		/* A read still waiting does it. Shortly after the start of a web
+		   channel the read waits until that channel has filled its buffer. */
+		if (xmltv_delay_timer && !xmltv_drop_lost_timer(time_monotonic())) {
+			printf("[xmltv] hourly reload: delayed read pending\n");
+			return messages_return::handled;
+		}
+		if (xmltv_last_webtv_start && g_RCInput) {
+			int since = (int)(time_monotonic() - xmltv_last_webtv_start);
+			if (since < XMLTV_READ_DELAY_SEC) {
+				xmltv_readepg_delayed(XMLTV_READ_DELAY_SEC - since);
+				return messages_return::handled;
+			}
+		}
 		xmltv_xml_readepg();
 		xmltv_xml_auto_readepg();
 		return messages_return::handled;
@@ -5621,6 +6476,11 @@ void CNeutrinoApp::ExitRun(int exit_code)
 
 	shutdown_in_progress = 1;
 
+	/* From here on no change of the bouquets over the network and no new edit
+	   at the box is let in, and a writer that waits for the channel daemon to
+	   confirm its commands stops waiting: nothing is left to start an edit. */
+	coreapi::editgate::closing();
+
 	/* What waited for a string input is taken up now, while the daemons it
 	   may have to reach are up: this can run inside such an input and does
 	   not come back to it, and the saves below would otherwise put the values
@@ -5667,6 +6527,9 @@ void CNeutrinoApp::ExitRun(int exit_code)
 
 	// A setting's job left on the worker would meet what is stopped and deleted below.
 	coreapi::applyWorker().close();
+	/* AdZap's worker reads the running channel and posts to the GUI; it
+	   ends before the lists are reloaded and deleted below */
+	CAdZapMenu::Stop();
 
 #ifdef ENABLE_LCD4LINUX
 	// A restart the close above gave up on cannot start the service again after this.
@@ -5693,7 +6556,8 @@ void CNeutrinoApp::ExitRun(int exit_code)
 	frameBuffer->showFrame("shutdown.jpg");
 
 	delete cHddStat::getInstance();
-	delete CRecordManager::getInstance();
+	/* Stopped, not deleted: the web server's threads ask it until _exit(). */
+	CRecordManager::getInstance()->Shutdown();
 
 	CEpgScan::getInstance()->Stop();
 	if (g_settings.epg_save)
@@ -5788,8 +6652,12 @@ void CNeutrinoApp::ExitRun(int exit_code)
 			perror("fopen /tmp/.timer");
 	}
 
-	delete g_RCInput;
-	g_RCInput = NULL;
+	{
+		// A thread that keeps a bouquet hold may be posting to it (postRebuild).
+		OpenThreads::ScopedLock<OpenThreads::Mutex> hold(inputPostLock());
+		delete g_RCInput;
+		g_RCInput = NULL;
+	}
 
 	if (g_info.hw_caps->has_fan)
 		CFanControl::setSpeed(0);
@@ -5993,14 +6861,14 @@ void CNeutrinoApp::AVInputMode(bool bOnOff)
 {
 	//printf( (bOnOff) ? "mode: avinput on\n" : "mode: avinput off\n" );
 
-#if !HAVE_CST_HARDWARE && !HAVE_GENERIC_HARDWARE
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 	if (bOnOff) {
 		// AVInput AN
 		frameBuffer->useBackground(false);
 		frameBuffer->paintBackground();
 
 		CVFD::getInstance()->setMode(CVFD::MODE_AVINPUT);
-		lastMode = mode;
+		lastMode = mode.load();
 		mode = NeutrinoModes::mode_avinput;
 
 		videoDecoder->setAVInput(1);
@@ -6031,7 +6899,7 @@ void CNeutrinoApp::AVInputMode(bool bOnOff)
 	}
 #else
 	(void)bOnOff; // avoid compiler warning
-#endif // !HAVE_CST_HARDWARE && !HAVE_GENERIC_HARDWARE
+#endif // HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 }
 
 void CNeutrinoApp::standbyMode(bool bOnOff, bool fromDeepStandby, bool leaveTv)
@@ -6063,7 +6931,9 @@ void CNeutrinoApp::standbyMode(bool bOnOff, bool fromDeepStandby, bool leaveTv)
 		}
 		g_InfoViewer->setUpdateTimer(0); // delete timer
 		StopSubtitles();
-		if(SDTreloadChannels && !CRecordManager::getInstance()->RecordingStatus()){
+		/* the reload deletes the lists: not while a list view holds one, the
+		   flag stays set for the next standby or the exit */
+		if(SDTreloadChannels && !CRecordManager::getInstance()->RecordingStatus() && list_views_open == 0){
 			SDT_ReloadChannels();
 			//SDTreloadChannels = false;
 		}
@@ -6108,7 +6978,7 @@ void CNeutrinoApp::standbyMode(bool bOnOff, bool fromDeepStandby, bool leaveTv)
 		g_Sectionsd->setServiceChanged(0, false);
 		g_Sectionsd->setPauseScanning(!fromDeepStandby);
 
-		lastMode = mode;
+		lastMode = mode.load();
 		mode = NeutrinoModes::mode_standby;
 
 		if(!CRecordManager::getInstance()->RecordingStatus() ) {
@@ -6152,6 +7022,8 @@ void CNeutrinoApp::standbyMode(bool bOnOff, bool fromDeepStandby, bool leaveTv)
 			g_Sectionsd->setPauseScanning(false);
 			if (access("/tmp/.standby", F_OK) == 0)
 				unlink("/tmp/.standby");
+			// the device may have come or gone while the box stood by
+			CVolume::followCecAnswer(false);
 			StartSubtitles();
 			lockStandbyCall = false;
 			return;
@@ -6298,11 +7170,10 @@ void CNeutrinoApp::standbyMode(bool bOnOff, bool fromDeepStandby, bool leaveTv)
 
 		g_Sectionsd->setPauseScanning(false);
 
-		/* The XMLTV guide at once, and not at the next hour: where it was not
+		/* The XMLTV guide soon, and not at the next hour: where it was not
 		   read in standby, a source with a few hours of guide is empty by
-		   now. */
-		xmltv_xml_readepg();
-		xmltv_xml_auto_readepg();
+		   now. Not at once, as the zap above starts the channel now. */
+		xmltv_readepg_delayed();
 
 		InfoClock->enableInfoClock(true);
 		InfoIcons->enableInfoIcons(true); // InfoIcons
@@ -6312,6 +7183,8 @@ void CNeutrinoApp::standbyMode(bool bOnOff, bool fromDeepStandby, bool leaveTv)
 			unlink("/tmp/.standby");
 
 		g_audioMute->enableMuteIcon(true);
+		// the device may have come or gone while the box slept
+		CVolume::followCecAnswer(false);
 		g_audioMute->AudioMute(current_muted, true);
 		StartSubtitles();
 
@@ -6431,7 +7304,7 @@ void CNeutrinoApp::switchTvRadioMode(const int prev_mode)
 }
 
 #if ENABLE_PIP
-#if !HAVE_CST_HARDWARE && !HAVE_GENERIC_HARDWARE
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 void CNeutrinoApp::StartAVInputPiP()
 {
 	if (!g_info.hw_caps->can_pip)
@@ -6545,7 +7418,7 @@ int CNeutrinoApp::exec(CMenuTarget* parent, const std::string & actionKey)
 	}
 
 #if ENABLE_PIP
-#if !HAVE_CST_HARDWARE && !HAVE_GENERIC_HARDWARE
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 	else if (actionKey=="avinput_pip") {
 		if (CZapit::getInstance()->GetPipChannelID())
 			CZapit::getInstance()->StopPip();
@@ -6671,8 +7544,12 @@ int CNeutrinoApp::exec(CMenuTarget* parent, const std::string & actionKey)
 			CHint * hint = new CHint(LOCALE_SERVICEMENU_RESTART_HINT);
 			hint->paint();
 
+			// Closed to the bouquet writers as in ExitRun.
+			coreapi::editgate::closing();
 			coreapi::applyWorker().close();
-
+			/* AdZap's worker takes the channel lock, which goes with the
+			   service manager when stop_daemons ends zapit (EXIT_CLEANUP) */
+			CAdZapMenu::Stop();
 #ifdef ENABLE_LCD4LINUX
 			CLCD4l::getInstance()->Shutdown(g_settings.lcd4l_support != 0);
 #endif
@@ -6682,7 +7559,12 @@ int CNeutrinoApp::exec(CMenuTarget* parent, const std::string & actionKey)
 			saveSetup(NEUTRINO_SETTINGS_FILE);
 
 			/* this is an ugly mess :-( */
-			delete g_RCInput;
+			{
+				// A thread that keeps a bouquet hold may be posting to it (postRebuild).
+				OpenThreads::ScopedLock<OpenThreads::Mutex> hold(inputPostLock());
+				delete g_RCInput;
+				g_RCInput = NULL;
+			}
 			delete g_Sectionsd;
 			delete g_RemoteControl;
 			delete g_fontRenderer;
@@ -6703,6 +7585,29 @@ int CNeutrinoApp::exec(CMenuTarget* parent, const std::string & actionKey)
 
 			for(int i = 3; i < 256; i++)
 				close(i);
+
+#if !HAVE_CST_HARDWARE
+			/* The new image does not pass through the script that starts
+			   neutrino. That script hands a positive hal_debug on as
+			   HAL_DEBUG and sets NEUTRINO_HAL_DEBUG_FROM_SETTINGS beside it;
+			   a HAL_DEBUG it finds in the environment it keeps. The same here:
+			   a HAL_DEBUG without that mark stays as it is, otherwise the new
+			   image gets the mask the settings hold now, so a change in the
+			   menu takes effect with this restart. */
+			if (!getenv("HAL_DEBUG") || getenv("NEUTRINO_HAL_DEBUG_FROM_SETTINGS"))
+			{
+				if (g_settings.hal_debug > 0)
+				{
+					setenv("HAL_DEBUG", to_string(g_settings.hal_debug).c_str(), 1);
+					setenv("NEUTRINO_HAL_DEBUG_FROM_SETTINGS", "1", 1);
+				}
+				else
+				{
+					unsetenv("HAL_DEBUG");
+					unsetenv("NEUTRINO_HAL_DEBUG_FROM_SETTINGS");
+				}
+			}
+#endif
 
 			execvp(global_argv[0], global_argv); // no return if successful
 
@@ -6756,6 +7661,10 @@ bool CNeutrinoApp::changeNotify(const neutrino_locale_t /*OptionName*/, void * /
 
 void CNeutrinoApp::stopDaemonsForFlash()
 {
+	// Closed to the bouquet writers as in ExitRun.
+	coreapi::editgate::closing();
+	// as at a restart: AdZap's worker ends ahead of zapit
+	CAdZapMenu::Stop();
 	stop_daemons(false, true);
 }
 
@@ -6868,7 +7777,7 @@ void stop_daemons(bool stopall, bool for_flash)
 
 	if (for_flash) {
 		delete cHddStat::getInstance();
-		delete CRecordManager::getInstance();
+		CRecordManager::getInstance()->Shutdown();
 		delete videoDemux;
 		int ret = my_system(4, "mount", "-no", "remount,ro", "/");
 		printf("remount rootfs readonly %s.\n", (ret == 0)?"successful":"failed"); fflush(stdout);
@@ -6898,11 +7807,14 @@ void sighandler (int signum)
 			_exit(CNeutrinoApp::EXIT_NORMAL);
 		}
 		shutdown_in_progress = 1;
+		/* Closed to the bouquet writers as in ExitRun; a store to a lock-free
+		   flag, which a signal handler may make. */
+		coreapi::editgate::closing();
 		CVFD::getInstance()->ShowText("Exiting ...");
 		CNeutrinoApp::getInstance()->OnShutDown();
 		CProgressBarCache::pbcClear();
 		delete cHddStat::getInstance();
-		delete CRecordManager::getInstance();
+		CRecordManager::getInstance()->Shutdown();
 		//CNeutrinoApp::getInstance()->saveSetup(NEUTRINO_SETTINGS_FILE);
 		stop_daemons();
 		CVFD::getInstance()->setMode(CVFD::MODE_SHUTDOWN);
@@ -6991,7 +7903,7 @@ void CNeutrinoApp::loadKeys(const char *fname)
 	g_settings.key_subchannel_down = tconfig->getInt32("key_subchannel_down", CRCInput::RC_left);
 	g_settings.key_subchannel_up = tconfig->getInt32("key_subchannel_up", CRCInput::RC_right);
 	g_settings.key_switchformat = tconfig->getInt32("key_switchformat", CRCInput::RC_nokey);
-#if BOXMODEL_HD51 || BOXMODEL_BRE2ZE4K || BOXMODEL_H7 || BOXMODEL_E4HDULTRA || BOXMODEL_PROTEK4K || BOXMODEL_HD60 || BOXMODEL_HD61 || BOXMODEL_MULTIBOX || BOXMODEL_MULTIBOXSE || BOXMODEL_OSMIO4K || BOXMODEL_OSMIO4KPLUS
+#if BOXMODEL_HD51 || BOXMODEL_BRE2ZE4K || BOXMODEL_H7 || BOXMODEL_E4HDULTRA || BOXMODEL_PROTEK4K || BOXMODEL_HD60 || BOXMODEL_HD61 || BOXMODEL_MULTIBOX || BOXMODEL_MULTIBOXSE || BOXMODEL_OSMINI4K || BOXMODEL_OSMIO4K || BOXMODEL_OSMIO4KPLUS
 	g_settings.key_timeshift = tconfig->getInt32("key_timeshift", CRCInput::RC_nokey); // FIXME
 #elif BOXMODEL_VUPLUS_ALL
 	g_settings.key_timeshift = tconfig->getInt32("key_timeshift", CRCInput::RC_playpause);
@@ -7558,7 +8470,8 @@ void CNeutrinoApp::CheckFastScan(bool, bool)
 }
 #endif
 
-bool CNeutrinoApp::adjustToChannelID(const t_channel_id channel_id)
+/* mirror_deferred: handed on to SetChannelMode(), see there */
+bool CNeutrinoApp::adjustToChannelID(const t_channel_id channel_id, bool *mirror_deferred)
 {
 	int old_mode = lastChannelMode;
 	int new_mode = old_mode;
@@ -7636,7 +8549,7 @@ bool CNeutrinoApp::adjustToChannelID(const t_channel_id channel_id)
 	if (!found_in_old_mode && first_mode_found >= 0)
 		new_mode = first_mode_found;
 	if(old_mode != new_mode)
-		CNeutrinoApp::getInstance()->SetChannelMode(new_mode);
+		CNeutrinoApp::getInstance()->SetChannelMode(new_mode, mirror_deferred);
 
 	return true;
 }

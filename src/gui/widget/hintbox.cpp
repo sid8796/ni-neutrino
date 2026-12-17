@@ -266,6 +266,12 @@ int CHintBox::exec()
 
 	while ( ! ( res & ( messages_return::cancel_info | messages_return::cancel_all ) ) )
 	{
+		// a message held for the bouquet editors below closes the hint
+		if (CNeutrinoApp::getInstance()->systemMsgWaiting())
+		{
+			res = messages_return::cancel_all;
+			break;
+		}
 		g_RCInput->getMsgAbsoluteTimeout( &msg, &data, &timeoutEnd );
 
 		if ((msg == CRCInput::RC_timeout) || (msg == CRCInput::RC_ok))
@@ -294,6 +300,15 @@ int CHintBox::exec()
 		else if ((msg == (neutrino_msg_t) g_settings.key_next43mode) || (msg == (neutrino_msg_t) g_settings.key_switchformat)) {
 			res = messages_return::cancel_all;
 			g_RCInput->postMsg(msg, data);
+		}
+		else if ((msg == NeutrinoMessages::EVT_SERVICESCHANGED || msg == NeutrinoMessages::EVT_BOUQUETSCHANGED)
+			 && CNeutrinoApp::getInstance()->list_views_open > 0)
+		{
+			/* channelsInit would delete the list of a view or a zap below:
+			   the message goes back to the queue for it, and the hint
+			   closes */
+			g_RCInput->postMsg(msg, data);
+			res = messages_return::cancel_all;
 		}
 		else
 		{

@@ -29,7 +29,7 @@
 #include "femanager.h"
 #include "debug.h"
 
-#include <hardware/ca.h>
+#include <ca_hal.h>
 
 #include <dvbsi++/program_map_section.h>
 #include <dvbsi++/ca_program_map_section.h>
@@ -250,17 +250,17 @@ bool CCam::setCaPmt(bool update)
 	return sendMessage((char *)cabuf, calen, update);
 }
 
-#if ! HAVE_CST_HARDWARE
-bool CCam::sendCaPmt(uint64_t tpid, uint8_t *rawpmt, int rawlen, uint8_t type, unsigned char scrambled, casys_map_t camap, int mode, bool enable)
-{
-	return cCA::GetInstance()->SendCAPMT(tpid, source_demux, camask,
-			rawpmt ? cabuf : NULL, rawpmt ? calen : 0, rawpmt, rawpmt ? rawlen : 0, (CA_SLOT_TYPE) type, scrambled, camap, mode, enable);
-}
-#else
+#if HAVE_CST_HARDWARE
 bool CCam::sendCaPmt(uint64_t tpid, uint8_t *rawpmt, int rawlen, uint8_t type)
 {
 	return cCA::GetInstance()->SendCAPMT(tpid, source_demux, camask,
 			rawpmt ? cabuf : NULL, rawpmt ? calen : 0, rawpmt, rawpmt ? rawlen : 0, (CA_SLOT_TYPE) type);
+}
+#else
+bool CCam::sendCaPmt(uint64_t tpid, uint8_t *rawpmt, int rawlen, uint8_t type, unsigned char scrambled, casys_map_t camap, int mode, bool enable)
+{
+	return cCA::GetInstance()->SendCAPMT(tpid, source_demux, camask,
+			rawpmt ? cabuf : NULL, rawpmt ? calen : 0, rawpmt, rawpmt ? rawlen : 0, (CA_SLOT_TYPE) type, scrambled, camap, mode, enable);
 }
 #endif
 
@@ -353,9 +353,20 @@ bool CCamManager::SetMode(t_channel_id channel_id, enum runmode mode, bool start
 	 * what an overlapping pair of timers on one channel needs: without this
 	 * the first of them to end takes the keys away from the second, which
 	 * goes on writing a picture it cannot descramble. */
-	if (start)
-		usecount[channel_id][mode]++;
-	else if (usecount[channel_id][mode] > 0 && --usecount[channel_id][mode] > 0)
+	if (start) {
+		/* an update (new pmt, pids of a recording) is no new holder */
+		if (!force_update)
+			usecount[channel_id][mode]++;
+	} else if (usecount[channel_id][mode] == 0) {
+		/* A stop without its start: live tv that never started (standby,
+		 * where a recording zaps the live channel), or live tv stopped
+		 * twice (StopPlayBack, then the zap). The demux counts of the cam
+		 * belong to the other modes then: counting one of them down takes
+		 * the keys from a recording of the channel. */
+		INFO("channel %" PRIx64 " mode %d not started, nothing to stop",
+				channel_id, mode);
+		return true;
+	} else if (--usecount[channel_id][mode] > 0)
 	{
 		INFO("channel %" PRIx64 " mode %d still held, leaving cam alone",
 				channel_id, mode);
@@ -364,7 +375,7 @@ bool CCamManager::SetMode(t_channel_id channel_id, enum runmode mode, bool start
 	//INFO("channel %llx [%s] mode %d %s update %d", channel_id, channel->getName().c_str(), mode, start ? "START" : "STOP", force_update);
 
 	/* FIXME until proper demux management */
-#if ! HAVE_CST_HARDWARE && ! HAVE_GENERIC_HARDWARE
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 	CFrontend *frontend = CFEManager::getInstance()->getFrontend(channel);
 #endif
 	switch (mode) {
